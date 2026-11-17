@@ -110,7 +110,11 @@ pub fn validate_dispatch_vector(dispatch_vec: &DispatchVec) -> bool {
 /// # Side Effects
 ///
 /// * Modifies `stats.error_status_code` if an error occurs during initialization or execution.
-pub fn canonicalize(
+///
+/// `USE_INVARIANTS` specializes the recursive search so dense callers retain
+/// their invariant-free hot path. Sparse digraphs enable vertex invariants;
+/// both specializations use the same search and pruning implementation.
+pub fn canonicalize<const USE_INVARIANTS: bool>(
     graph: &[usize],
     labeling: &mut [u32],
     partition: &mut [u32],
@@ -353,7 +357,7 @@ pub fn canonicalize(
     stats.error_status_code = 0;
 
     // Start main algorithm - using root pool index instead of TargetCellNode pointer
-    let backtrack_level: i32 = first_path_node_0(
+    let backtrack_level: i32 = first_path_node_0::<USE_INVARIANTS>(
         graph,
         orbits,
         canonical_graph,
@@ -412,7 +416,7 @@ pub fn canonicalize(
 /// Processes one node along the first (leftmost) path of the search tree.
 /// `parent_node_index` indexes into `context.target_cell_node_pool`; returns
 /// the backtrack level.
-fn first_path_node_0(
+fn first_path_node_0<const USE_INVARIANTS: bool>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -475,7 +479,7 @@ fn first_path_node_0(
         &mut context.active,
         &mut hash_code,
         context.dispatch.refine,
-        context.invariant_procedure,
+        if USE_INVARIANTS { context.invariant_procedure } else { None },
         context.min_invariant_level,
         context.max_invariant_level,
         context.invariant_argument,
@@ -621,7 +625,7 @@ fn first_path_node_0(
             context.fixed_points.set_bit(target_vertex_value);
             context.coset_vertex = target_vertex_value as u32;
             if target_vertex == first_target_vertex {
-                backtrack_level = first_path_node_0(
+                backtrack_level = first_path_node_0::<USE_INVARIANTS>(
                     graph,
                     orbits,
                     canonical_graph,
@@ -638,7 +642,7 @@ fn first_path_node_0(
                 context.gca_first_level = level as u32;
                 context.orbit_representative = first_target_vertex.unwrap() as u32;
             } else {
-                backtrack_level = othernode0_rust(
+                backtrack_level = othernode0_rust::<USE_INVARIANTS>(
                     graph,
                     orbits,
                     canonical_graph,
@@ -725,7 +729,7 @@ fn first_path_node_0(
 /// Processes a node off the first path — same shape as `first_path_node_0`, but
 /// this branch of the tree isn't guaranteed canonical yet, so it runs the
 /// automorphism/pruning checks that the first path skips.
-fn othernode0_rust(
+fn othernode0_rust<const USE_INVARIANTS: bool>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -790,7 +794,7 @@ fn othernode0_rust(
         &mut context.active,
         &mut hash_code,
         context.dispatch.refine,
-        context.invariant_procedure,
+        if USE_INVARIANTS { context.invariant_procedure } else { None },
         context.min_invariant_level,
         context.max_invariant_level,
         context.invariant_argument,
@@ -948,7 +952,7 @@ fn othernode0_rust(
             context.words_per_vertex,
         );
         context.fixed_points.set_bit(target_vertex_value);
-        backtrack_level = othernode0_rust(
+        backtrack_level = othernode0_rust::<USE_INVARIANTS>(
             graph,
             orbits,
             canonical_graph,
@@ -1534,7 +1538,7 @@ mod entry_tests {
         let mut options = CanonautOptions { default_partition: false, ..Default::default() };
         let mut stats = Statistics::new();
         let mut orbits = [0; 4];
-        canonicalize(&[0; 4], &mut [0, 1, 2, 3], &mut [1, 1, 1, 0],
+        canonicalize::<false>(&[0; 4], &mut [0, 1, 2, 3], &mut [1, 1, 1, 0],
             Some(&[1usize << (usize::BITS - 1)]), &mut orbits, &mut options, &mut stats,
             &mut [], 1, 4, None, &mut GraphContext::new(4));
         assert_eq!(stats.group_size1, 24.0);
@@ -1545,7 +1549,7 @@ mod entry_tests {
     fn missing_canonical_output_is_reported_on_the_first_call() {
         let mut options = CanonautOptions { get_canonical: true, ..Default::default() };
         let mut stats = Statistics::new();
-        canonicalize(&[0], &mut [0], &mut [0], None, &mut [0],
+        canonicalize::<false>(&[0], &mut [0], &mut [0], None, &mut [0],
             &mut options, &mut stats, &mut [], 1, 1, None, &mut GraphContext::new(1));
         assert_eq!(stats.error_status_code, 3);
     }

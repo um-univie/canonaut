@@ -77,7 +77,7 @@ pub(crate) struct AlgorithmContext {
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     /// Vertex-invariant procedure for pruning the search tree.
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32) -> (),
+        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32, &mut GraphContext) -> (),
     >,
     /// Output stream for automorphism/marker output.
     pub outfile: OutputStream,
@@ -442,7 +442,7 @@ pub(crate) struct CanonautOptions {
     pub user_canonical_procedure:
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32) -> (),
+        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32, &mut GraphContext) -> (),
     >,
     pub target_cell_level: i32,
     pub min_invariant_level: i32,
@@ -729,7 +729,7 @@ impl CanonautManager {
 
         // Pass an empty workspace slice — algorithm_context.workspace is pre-sized by
         // ensure_capacity (called inside canonicalize) and reused across calls.
-        canonicalize(
+        canonicalize::<false>(
             graph.adjacency,
             &mut self.labeling,
             &mut self.partition,

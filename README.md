@@ -167,6 +167,45 @@ let mut manager = CanonautManager::new(4)
     .with_automorphism_callback(on_automorphism);
 ```
 
+## Sparse graphs
+
+`SparseCanonautManager` uses the native Rust port of nauty 2.8.9's sparse
+backend. Input and canonical output take O(n + e) storage; no dense adjacency
+matrix is built. It reuses its buffers across calls, including colored and
+directed searches.
+
+```rust
+use canonaut::structs::{SparseGraph, SparseCanonautManager};
+
+let graph = SparseGraph::from_edges(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+let mut manager = SparseCanonautManager::new(4).with_canonization();
+manager.canonize_graph(&graph);
+assert_eq!(manager.statistics().group_size1, 8.0);
+
+let colors = [0, 0, 1, 1];
+manager.canonize_graph_with_colors(&graph, &colors);
+```
+
+For digraphs, use `SparseGraph::from_arcs(n, &arcs)` and configure the manager
+with `.with_digraph()`. Sparse graphs do not store directedness or colors.
+Undirected loops are supported and automatically enable nauty's digraph
+checks. Constructors coalesce duplicate edges/arcs. Raw public CSR fields are
+validated on every call; malformed rows, duplicate neighbors, unsupported
+weights, and asymmetric undirected input are rejected. Unsorted rows and
+non-overlapping gaps are accepted without modifying the input.
+
+The manager exposes `labeling()`, `orbits()`, `statistics()`,
+`with_automorphism_callback()`, `with_schreier()`, and
+`take_canonical_graph()`, like the dense manager. Canonical sparse output has
+compact, sorted neighbor lists and can be compared using `==`. For colored
+graphs, also compare `colors[labeling[i]]` in canonical order.
+
+**Dense and sparse canonical representatives can differ.** Use the same backend
+and options for both graphs in an isomorphism comparison or persisted key.
+The dense API and its existing canonical forms are unchanged. This addition
+does not include Traces, weighted graphs, or sparse6 I/O. Python bindings
+continue to use the dense backend.
+
 ## Low-level API
 
 Use `canonaut::structs::add_one_edge`/`add_one_arc` and `CanonautManager::canonize`
@@ -218,6 +257,8 @@ per call. Search kernels do not perform additional validation.
 |------|----------|---------|
 | `CanonautManager` | `canonaut::structs` | High-level manager; owns all buffers |
 | `DenseGraph` | `canonaut::structs` | Dense graph container (adjacency + directedness + coloring) |
+| `SparseGraph` | `canonaut::structs` | Sparse adjacency lists; bulk edge/arc constructors |
+| `SparseCanonautManager` | `canonaut::structs` | Sparse canonicalization and automorphism groups |
 | `ValidatedGraph` | `canonaut::structs` | Immutable raw adjacency view; validates once for repeated searches |
 | `Statistics` | `canonaut::structs` | Output: group size, orbit count, search tree stats |
 | `add_one_edge` | `canonaut::structs` | Add undirected edge to a raw flat adjacency bitmatrix |
@@ -295,6 +336,15 @@ A plain `cargo build` / `cargo test` has no C dependencies. Set
 `cargo test --release --features c-nauty-bench --test c_reference` additionally
 compares 68,600 cases against C nauty, including digraphs, colors, group orders,
 orbits, and manager reuse across word boundaries.
+
+`cargo test --release --features c-nauty-bench --test sparse_c_reference`
+compares against C `sparsenauty`, including all digraphs with loops on four
+vertices, colored graphs, symmetric families, the smoke corpus, and reuse
+across word boundaries. It requires `nausparse.h` alongside the nauty headers.
+
+Ordinary `cargo test` also checks sparse relabeling invariance, generators,
+input validation, large sparse storage, allocation reuse, and a committed
+C-reference regression case without requiring C dependencies.
 
 For local performance builds, `RUSTFLAGS="-C target-cpu=native"` enables the
 current CPU's instructions. Keep portable settings for binaries distributed to

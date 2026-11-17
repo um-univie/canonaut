@@ -354,7 +354,20 @@ pub fn apply_refinement(
         ) -> (),
     >,
     invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32) -> (),
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            u32,
+            u32,
+            &mut [u32],
+            u32,
+            bool,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
     >,
     minimum_invariant_level: i32,
     maximum_invariant_level: i32,
@@ -364,15 +377,11 @@ pub fn apply_refinement(
     number_of_vertices: u32,
     graph_context: &mut GraphContext,
 ) {
-    let mut cell_work_permutation_value: u32;
-    let mut split_index: u32;
-    let mut cell_start: u32;
-    let mut cell_end: u32;
-    let previous_numcells: u32;
-    
-    
-    let mut code_accumulator: i64;
-    let mut cells_identical: bool;
+    let target_vertex_position = if invariant_procedure.is_some() {
+        active.next_set_bit(0).unwrap_or(0) as u32
+    } else {
+        0
+    };
     debug_assert!(graph_context.work_permutation.len() >= number_of_vertices as usize);
     refinement_procedure.expect("non-null function pointer")(
         graph,
@@ -387,6 +396,10 @@ pub fn apply_refinement(
         number_of_vertices,
         graph_context,
     );
+    let Some(procedure) = invariant_procedure else {
+        *qinvar = 0;
+        return;
+    };
     let min_invariant_level: i32 = if minimum_invariant_level < 0 {
         -minimum_invariant_level
     } else {
@@ -400,72 +413,169 @@ pub fn apply_refinement(
     let invariant_applies = *numcells < number_of_vertices
         && level >= min_invariant_level
         && level <= max_invariant_level;
-    if let Some(procedure) = invariant_procedure.filter(|_| invariant_applies) {
-        procedure(
+    if invariant_applies {
+        apply_invariant(
             graph,
             lab,
             partition,
             level,
-            *numcells,
-            *qinvar,
+            numcells,
+            qinvar,
             invar,
+            active,
+            code,
+            refinement_procedure,
+            procedure,
+            target_vertex_position,
             invariant_argument,
             is_directed_graph,
             words_per_vertex,
             number_of_vertices,
+            graph_context,
         );
-        active.clear_words(words_per_vertex as usize);
-        for vertex_index in 0..number_of_vertices {
-            graph_context.work_permutation[vertex_index as usize] =
-                invar[lab[vertex_index as usize] as usize];
-        }
-        previous_numcells = *numcells;
-        cell_start = 0;
-        while cell_start < number_of_vertices {
-            cell_work_permutation_value = graph_context.work_permutation[cell_start as usize];
-            cells_identical = true;
-            cell_end = cell_start;
-            while partition[cell_end as usize] as i32 > level {
-                if graph_context.work_permutation[(cell_end + 1) as usize] != cell_work_permutation_value
-                {
-                    cells_identical = false;
-                }
-                cell_end += 1;
-            }
-            if !cells_identical {
-                let cell_slice_end = cell_end as usize + 1;
-                sortparallel(
-                    &mut graph_context.work_permutation[cell_start as usize..cell_slice_end],
-                    &mut lab[cell_start as usize..cell_slice_end],
-                );
-
-                split_index = cell_start + 1;
-                while split_index <= cell_end {
-                    if graph_context.work_permutation[split_index as usize]
-                        != graph_context.work_permutation[(split_index - 1) as usize]
-                    {
-                        assert!(level >= 0);
-                        partition[(split_index - 1) as usize] = level as u32;
-                        *numcells += 1;
-                        active.set_bit(split_index as usize);
-                    }
-                    split_index += 1;
-                }
-            }
-            cell_start = cell_end + 1;
-        }
-        if *numcells > previous_numcells {
-            *qinvar = 2;
-            code_accumulator = *code as i64;
-            code_accumulator =
-                ((code_accumulator ^ 0o65435_u32 as i64) + *code as i64) & 0o77777_u32 as i64;
-            *code = (code_accumulator % 0o77777_u32 as i64) as u32;
-        } else {
-            *qinvar = 1;
-        }
     } else {
         *qinvar = 0;
     };
+}
+
+// Keep optional vertex-invariant processing out of the dense refinement hot path.
+#[inline(never)]
+fn apply_invariant(
+    graph: &[usize],
+    lab: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    numcells: &mut u32,
+    qinvar: &mut u32,
+    invar: &mut [u32],
+    active: &mut [usize],
+    code: &mut u32,
+    refinement_procedure: Option<
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            &mut u32,
+            &mut [u32],
+            &mut [usize],
+            &mut u32,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
+    >,
+    procedure: fn(
+        &[usize],
+        &mut [u32],
+        &mut [u32],
+        i32,
+        u32,
+        u32,
+        &mut [u32],
+        u32,
+        bool,
+        u32,
+        u32,
+        &mut GraphContext,
+    ) -> (),
+    target_vertex_position: u32,
+    invariant_argument: u32,
+    is_directed_graph: bool,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    graph_context: &mut GraphContext,
+) {
+    let mut cell_work_permutation_value: u32;
+    let mut split_index: u32;
+    let mut cell_start: u32;
+    let mut cell_end: u32;
+
+    let mut code_accumulator: i64;
+    let mut cells_identical: bool;
+    procedure(
+        graph,
+        lab,
+        partition,
+        level,
+        *numcells,
+        target_vertex_position,
+        invar,
+        invariant_argument,
+        is_directed_graph,
+        words_per_vertex,
+        number_of_vertices,
+        graph_context,
+    );
+    active.clear_words(words_per_vertex as usize);
+    for vertex_index in 0..number_of_vertices {
+        graph_context.work_permutation[vertex_index as usize] =
+            invar[lab[vertex_index as usize] as usize];
+    }
+    let previous_numcells = *numcells;
+    cell_start = 0;
+    while cell_start < number_of_vertices {
+        cell_work_permutation_value = graph_context.work_permutation[cell_start as usize];
+        cells_identical = true;
+        cell_end = cell_start;
+        while partition[cell_end as usize] as i32 > level {
+            if graph_context.work_permutation[(cell_end + 1) as usize]
+                != cell_work_permutation_value
+            {
+                cells_identical = false;
+            }
+            cell_end += 1;
+        }
+        if !cells_identical {
+            let cell_slice_end = cell_end as usize + 1;
+            // The invariant is indexed by vertex, so sort the labeling
+            // directly instead of allocating temporary (key, vertex) pairs.
+            lab[cell_start as usize..cell_slice_end]
+                .sort_unstable_by_key(|&vertex| invar[vertex as usize]);
+            for position in cell_start as usize..cell_slice_end {
+                graph_context.work_permutation[position] = invar[lab[position] as usize];
+            }
+
+            split_index = cell_start + 1;
+            while split_index <= cell_end {
+                if graph_context.work_permutation[split_index as usize]
+                    != graph_context.work_permutation[(split_index - 1) as usize]
+                {
+                    assert!(level >= 0);
+                    partition[(split_index - 1) as usize] = level as u32;
+                    *numcells += 1;
+                    active.set_bit(split_index as usize);
+                }
+                split_index += 1;
+            }
+        }
+        cell_start = cell_end + 1;
+    }
+    if *numcells > previous_numcells {
+        *qinvar = 2;
+        code_accumulator = *code as i64;
+        // An invariant can split an equitable partition into one that is
+        // no longer equitable. nauty's doref refines again before hashing
+        // the two codes. Dense managers do not enable an invariant.
+        refinement_procedure.expect("non-null function pointer")(
+            graph,
+            lab,
+            partition,
+            level,
+            numcells,
+            invar,
+            active,
+            code,
+            words_per_vertex,
+            number_of_vertices,
+            graph_context,
+        );
+        code_accumulator =
+            ((code_accumulator ^ 0o65435_u32 as i64) + *code as i64) & 0o77777_u32 as i64;
+        *code = (code_accumulator % 0o77777_u32 as i64) as u32;
+    } else {
+        *qinvar = 1;
+    }
 }
 
 #[inline]

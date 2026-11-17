@@ -25,7 +25,7 @@
 //!
 //! | Module | Purpose |
 //! |--------|---------|
-//! [`structs`] | Public types: [`structs::CanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::Statistics`] |
+//! [`structs`] | Public types: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::Statistics`] |
 //! [`graph6`] | graph6 file format parser (sparse6/digraph6 are rejected) |
 //! [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
 //! [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
@@ -49,6 +49,7 @@ pub(crate) mod consts;
 pub mod io;
 #[allow(dead_code)]
 pub(crate) mod refine;
+pub(crate) mod sparse;
 #[allow(dead_code)]
 pub(crate) mod rng;
 #[allow(dead_code)]

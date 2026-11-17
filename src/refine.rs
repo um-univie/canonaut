@@ -941,7 +941,7 @@ pub fn dense_canonize(
     // Split borrow: dense_workspace needs &mut, rest of context needed by canonicalize.
     // Use a temporary to avoid simultaneous mutable borrows.
     let mut dense_workspace = std::mem::take(&mut context.dense_workspace);
-    canonicalize(
+    canonicalize::<false>(
         graph,
         labeling,
         partition,

@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Native sparse nauty 2.8.9 backend with `SparseCanonautManager`, sparse graph
+  constructors, coloring, directed graphs and loops, automorphism callbacks,
+  optional Schreier pruning, and reusable O(n + e) graph storage. The dense
+  API is unchanged; sparse canonical representatives can differ from dense.
+- Sparse C-reference comparisons, relabeling and generator checks, malformed
+  CSR tests, allocation regression checks, and a 100,000-vertex storage test.
+
+### Fixed
+
+- Complete the previously unused vertex-invariant hook: refine again after
+  an invariant splits cells, pass the target-cell position, and avoid sorting
+  allocations. Required by sparse digraphs; dense managers use no invariant.
+
 ## [1.1.0] - 2026-11-03
 
 ### Input validation

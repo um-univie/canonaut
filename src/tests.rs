@@ -40,7 +40,7 @@ mod test_graphs {
 
                 let mut canonical_graph = vec![0; words_per_vertex * number_of_vertices];
 
-                canonicalize(
+                canonicalize::<false>(
                     &graph,
                     &mut labeling,
                     &mut partition,

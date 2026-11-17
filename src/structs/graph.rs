@@ -98,9 +98,10 @@ impl<'a> ValidatedGraph<'a> {
 /// Sparse graph in CSR (compressed-sparse-row) style.
 ///
 /// Suitable for large, low-density graphs where the dense bit-matrix would
-/// waste significant memory.  The sparse-graph code paths in the core algorithm
-/// are currently incomplete; prefer [`DenseGraph`] for production use.
-#[derive(Clone, Default)]
+/// waste significant memory. Pass to [`super::SparseCanonautManager`].
+/// Directedness and coloring are configured on the manager, not stored here.
+/// Public CSR fields are validated by the manager before every search.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct SparseGraph {
     /// Number of directed edge slots (undirected loops counted once).
@@ -119,6 +120,65 @@ pub struct SparseGraph {
 }
 
 impl SparseGraph {
+    /// An edgeless graph. Offsets for isolated vertices are unused.
+    pub fn new(number_of_vertices: usize) -> Self {
+        assert!(number_of_vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
+            "graph order exceeds the supported limit");
+        Self {
+            number_of_vertices: number_of_vertices as u32,
+            edge_indices: vec![0; number_of_vertices],
+            vertex_out_degrees: vec![0; number_of_vertices],
+            ..Self::default()
+        }
+    }
+
+    /// Builds an undirected graph in O(n + e) space. Duplicate edges are
+    /// coalesced, and loops contribute one adjacency entry.
+    /// Panics if an endpoint is outside `0..number_of_vertices`.
+    pub fn from_edges(number_of_vertices: usize, edges: &[(usize, usize)]) -> Self {
+        Self::from_pairs(number_of_vertices, edges, false)
+    }
+
+    /// Builds a directed graph. Use a manager configured with `with_digraph()`.
+    /// Duplicate arcs are coalesced. Panics on an out-of-range endpoint.
+    pub fn from_arcs(number_of_vertices: usize, arcs: &[(usize, usize)]) -> Self {
+        Self::from_pairs(number_of_vertices, arcs, true)
+    }
+
+    fn from_pairs(n: usize, pairs: &[(usize, usize)], directed: bool) -> Self {
+        let mut graph = Self::new(n);
+        let mut arcs = Vec::with_capacity(pairs.len());
+        for &(v, w) in pairs {
+            assert!(v < n && w < n, "sparse edge endpoint is outside the vertex range");
+            arcs.push((v, w));
+            if !directed && v != w { arcs.push((w, v)); }
+        }
+        arcs.sort_unstable();
+        arcs.dedup();
+        graph.number_of_directed_edges = arcs.len();
+        graph.adjacency_list = Vec::with_capacity(arcs.len());
+        for &(v, w) in &arcs {
+            graph.vertex_out_degrees[v] += 1;
+            graph.adjacency_list.push(w as u32);
+        }
+        let mut next = 0;
+        for v in 0..n {
+            graph.edge_indices[v] = next;
+            next += graph.vertex_out_degrees[v] as usize;
+        }
+        graph
+    }
+
+    /// Borrows one neighbor list. Panics on an invalid vertex or CSR row.
+    pub fn neighbors(&self, vertex: usize) -> &[u32] {
+        assert!(vertex < self.number_of_vertices as usize, "vertex out of range");
+        let degree = self.vertex_out_degrees[vertex] as usize;
+        if degree == 0 { return &[]; }
+        let start = self.edge_indices[vertex];
+        let end = start.checked_add(degree).expect("sparse row range overflow");
+        &self.adjacency_list[start..end]
+    }
+
     pub fn resize_adjacency_list(&mut self, capacity: usize) {
         if capacity > self.adjacency_list.len() {
             self.adjacency_list.resize(capacity, 0)
