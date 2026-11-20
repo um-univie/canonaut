@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A graph6 writer, `graph6::write_graph6`, for simple undirected `DenseGraph` values.
 - Native sparse nauty 2.8.9 backend with `SparseCanonautManager`, sparse graph
   constructors, coloring, directed graphs and loops, automorphism callbacks,
   optional Schreier pruning, and reusable O(n + e) graph storage. The dense

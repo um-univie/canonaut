@@ -26,7 +26,7 @@
 //! | Module | Purpose |
 //! |--------|---------|
 //! [`structs`] | Public types: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::Statistics`] |
-//! [`graph6`] | graph6 file format parser (sparse6/digraph6 are rejected) |
+//! [`graph6`] | graph6 parser and writer (sparse6/digraph6 are rejected) |
 //! [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
 //! [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
 

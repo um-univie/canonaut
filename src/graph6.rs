@@ -1,4 +1,4 @@
-//! Parser for the graph6 encoding (Brendan McKay, nauty).
+//! Parser and writer for the graph6 encoding (Brendan McKay, nauty).
 //!
 //! graph6 encodes undirected simple graphs. Encoding:
 //!   - n ≤ 62:       1 byte  = n + 63
@@ -133,6 +133,88 @@ pub fn parse_graph6_file(contents: &[u8]) -> Vec<Result<DenseGraph, Graph6Error>
         .filter(|line| !line.is_empty() && *line != b"\r")
         .map(parse_graph6)
         .collect()
+}
+
+/// Write a simple undirected graph as one graph6 record, including a newline.
+/// Directed graphs and self-loops return `InvalidInput`. Vertex colours are
+/// not encoded by graph6.
+pub fn write_graph6(graph: &DenseGraph, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    let n = graph.number_of_vertices as usize;
+    let words = words_needed(n);
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "graph6 requires a valid simple undirected graph",
+        )
+    };
+    if graph.directed
+        || graph.words_per_vertex as usize != words
+        || n.checked_mul(words) != Some(graph.adjacency.len())
+    {
+        return Err(invalid());
+    }
+    let used = n % usize::BITS as usize;
+    if used != 0
+        && graph
+            .adjacency
+            .chunks_exact(words)
+            .any(|row| row[words - 1] & (usize::MAX >> used) != 0)
+    {
+        return Err(invalid());
+    }
+    if (0..n).any(|v| {
+        graph.has_edge(v, v) || (0..v).any(|u| graph.has_edge(u, v) != graph.has_edge(v, u))
+    }) {
+        return Err(invalid());
+    }
+    write_graph6_adjacency(&graph.adjacency, n, writer)
+}
+
+pub(crate) fn write_graph6_adjacency(
+    adjacency: &[usize],
+    n: usize,
+    writer: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let mut buffer = [0u8; 512];
+    let mut used = if n <= 62 {
+        buffer[0] = n as u8 + 63;
+        1
+    } else {
+        let (start, chunks) = if n <= 258047 { (1, 3) } else { (2, 6) };
+        buffer[..start].fill(126);
+        for i in 0..chunks {
+            buffer[start + i] = (((n as u64) >> (6 * (chunks - 1 - i))) & 63) as u8 + 63;
+        }
+        start + chunks
+    };
+    let words = words_needed(n);
+    let mut byte = 0u8;
+    let mut bits = 0;
+    for v in 1..n {
+        for u in 0..v {
+            byte = (byte << 1)
+                | ((adjacency[u * words + v / usize::BITS as usize]
+                    >> (usize::BITS as usize - 1 - v % usize::BITS as usize))
+                    & 1) as u8;
+            bits += 1;
+            if bits == 6 {
+                buffer[used] = byte + 63;
+                used += 1;
+                if used == buffer.len() {
+                    writer.write_all(&buffer)?;
+                    used = 0;
+                }
+                bits = 0;
+                byte = 0;
+            }
+        }
+    }
+    if bits != 0 {
+        buffer[used] = (byte << (6 - bits)) + 63;
+        used += 1;
+    }
+    writer.write_all(&buffer[..used])?;
+    writer.write_all(b"\n")
 }
 
 #[cfg(test)]
