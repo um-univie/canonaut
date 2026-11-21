@@ -81,6 +81,10 @@ jobs:
         run: cargo miri test --test sparse -- --skip large --skip permutation
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
+      - name: Check generation and callback reuse
+        run: cargo miri test --test enumerate early_stop_and_reuse
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
 
   cross-validate:
     name: full pynauty cross-validation
@@ -99,12 +103,13 @@ jobs:
         run: ./setup.sh
 
   c-reference:
-    name: dense and sparse nauty 2.8.9 reference
+    name: dense, sparse, and geng nauty 2.8.9 reference
     runs-on: ubuntu-latest
     env:
       NAUTY_INCLUDE_DIR: ${{ github.workspace }}/.nauty-reference/nauty2_8_9
       NAUTY_LIB_DIR: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/.libs
       LD_LIBRARY_PATH: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/.libs
+      GENG_REFERENCE: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/geng
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -118,8 +123,8 @@ jobs:
           tar -xzf nauty2_8_9.tar.gz
           cd nauty2_8_9
           ./configure --enable-tls
-          make -j2 nauty.a
-      - run: cargo test --locked --release --features c-nauty-bench --test c_reference --test sparse_c_reference
+          make -j2 nauty.a geng
+      - run: cargo test --locked --release --features c-nauty-bench --test c_reference --test sparse_c_reference --test enumerate_c_reference --test enumerate_exhaustive_c
 
   python:
     name: python bindings

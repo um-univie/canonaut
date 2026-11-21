@@ -114,6 +114,7 @@ pub fn validate_dispatch_vector(dispatch_vec: &DispatchVec) -> bool {
 /// `USE_INVARIANTS` specializes the recursive search so dense callers retain
 /// their invariant-free hot path. Sparse digraphs enable vertex invariants;
 /// both specializations use the same search and pruning implementation.
+#[inline]
 pub fn canonicalize<const USE_INVARIANTS: bool>(
     graph: &[usize],
     labeling: &mut [u32],
@@ -127,6 +128,45 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
     number_of_vertices: u32,
     canonical_graph: Option<&mut [usize]>,
     graph_context: &mut GraphContext,
+) {
+    canonicalize_observed::<USE_INVARIANTS, ()>(
+        graph, labeling, partition, active, orbits, options, stats, workspace,
+        words_per_vertex, number_of_vertices, canonical_graph, graph_context, &mut (),
+    );
+}
+
+/// Caller-owned observer; the unit implementation compiles away for existing APIs.
+pub(crate) trait AutomorphismObserver {
+    const ENABLED: bool = true;
+    fn automorphism(&mut self, permutation: &[u32]);
+}
+impl AutomorphismObserver for () {
+    const ENABLED: bool = false;
+    #[inline(always)]
+    fn automorphism(&mut self, _permutation: &[u32]) {}
+}
+impl<F: FnMut(&[u32])> AutomorphismObserver for F {
+    #[inline]
+    fn automorphism(&mut self, permutation: &[u32]) { self(permutation); }
+}
+
+// Keep the existing managers' setup specialized at their call sites even now
+// that geng also calls this entry point with different partition settings.
+#[inline(always)]
+pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    active: Option<&[usize]>,
+    orbits: &mut [u32],
+    options: &mut CanonautOptions,
+    stats: &mut Statistics,
+    workspace: &mut [usize],
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    canonical_graph: Option<&mut [usize]>,
+    graph_context: &mut GraphContext,
+    observer: &mut O,
 ) {
     let mut vertex_index: u32;
     let mut number_of_cells: u32;
@@ -357,7 +397,7 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
     stats.error_status_code = 0;
 
     // Start main algorithm - using root pool index instead of TargetCellNode pointer
-    let backtrack_level: i32 = first_path_node_0::<USE_INVARIANTS>(
+    let backtrack_level: i32 = first_path_node_0::<USE_INVARIANTS, O>(
         graph,
         orbits,
         canonical_graph,
@@ -369,6 +409,7 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
         &mut options.algorithm_context,
         stats,
         graph_context,
+        observer,
     );
 
     if backtrack_level == -(11) {
@@ -416,7 +457,7 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
 /// Processes one node along the first (leftmost) path of the search tree.
 /// `parent_node_index` indexes into `context.target_cell_node_pool`; returns
 /// the backtrack level.
-fn first_path_node_0<const USE_INVARIANTS: bool>(
+fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -428,6 +469,7 @@ fn first_path_node_0<const USE_INVARIANTS: bool>(
     context: &mut AlgorithmContext,
     stats_ptr: &mut Statistics,
     graph_context: &mut GraphContext,
+    observer: &mut O,
 ) -> i32 {
     let mut target_vertex: Option<usize>;
 
@@ -625,7 +667,7 @@ fn first_path_node_0<const USE_INVARIANTS: bool>(
             context.fixed_points.set_bit(target_vertex_value);
             context.coset_vertex = target_vertex_value as u32;
             if target_vertex == first_target_vertex {
-                backtrack_level = first_path_node_0::<USE_INVARIANTS>(
+                backtrack_level = first_path_node_0::<USE_INVARIANTS, O>(
                     graph,
                     orbits,
                     canonical_graph,
@@ -637,12 +679,13 @@ fn first_path_node_0<const USE_INVARIANTS: bool>(
                     context,
                     stats_ptr,
                     graph_context,
+                    observer,
                 );
                 child_count = 1;
                 context.gca_first_level = level as u32;
                 context.orbit_representative = first_target_vertex.unwrap() as u32;
             } else {
-                backtrack_level = othernode0_rust::<USE_INVARIANTS>(
+                backtrack_level = othernode0_rust::<USE_INVARIANTS, O>(
                     graph,
                     orbits,
                     canonical_graph,
@@ -654,6 +697,7 @@ fn first_path_node_0<const USE_INVARIANTS: bool>(
                     context,
                     stats_ptr,
                     graph_context,
+                    observer,
                 );
                 child_count += 1;
             }
@@ -729,7 +773,7 @@ fn first_path_node_0<const USE_INVARIANTS: bool>(
 /// Processes a node off the first path — same shape as `first_path_node_0`, but
 /// this branch of the tree isn't guaranteed canonical yet, so it runs the
 /// automorphism/pruning checks that the first path skips.
-fn othernode0_rust<const USE_INVARIANTS: bool>(
+fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -741,6 +785,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool>(
     context: &mut AlgorithmContext,
     stats_ptr: &mut Statistics,
     graph_context: &mut GraphContext,
+    observer: &mut O,
 ) -> i32 {
     let mut target_vertex: Option<usize>;
 
@@ -899,7 +944,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool>(
         );
     }
 
-    backtrack_level = processnode(
+    backtrack_level = processnode::<O>(
         graph,
         orbits,
         canonical_graph,
@@ -910,6 +955,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool>(
         context,
         stats_ptr,
         graph_context,
+        observer,
     );
     if backtrack_level < level as i32 {
         return backtrack_level;
@@ -952,7 +998,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool>(
             context.words_per_vertex,
         );
         context.fixed_points.set_bit(target_vertex_value);
-        backtrack_level = othernode0_rust::<USE_INVARIANTS>(
+        backtrack_level = othernode0_rust::<USE_INVARIANTS, O>(
             graph,
             orbits,
             canonical_graph,
@@ -964,6 +1010,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool>(
             context,
             stats_ptr,
             graph_context,
+            observer,
         );
         context.fixed_points.unset_bit(target_vertex_value);
         if backtrack_level < level as i32 {
@@ -1056,7 +1103,7 @@ fn firstterminal(
 /// no-op — the `node_outcome` values below) and dispatches the matching bookkeeping.
 /// Returns the backtrack level.
 #[inline]
-fn processnode(
+fn processnode<O: AutomorphismObserver>(
     graph: &[usize],
     mut orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -1067,6 +1114,7 @@ fn processnode(
     context: &mut AlgorithmContext,
     stats_ptr: &mut Statistics,
     graph_context: &mut GraphContext,
+    observer: &mut O,
 ) -> i32 {
     let mut vertex_index: u32;
     let mut node_outcome: u32;
@@ -1187,6 +1235,9 @@ fn processnode(
                     context.number_of_vertices,
                 );
             }
+            if O::ENABLED {
+                observer.automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
+            }
             if context.use_schreier_sims {
                 context
                     .schreiersims
@@ -1239,6 +1290,9 @@ fn processnode(
                     context.orbit_representative,
                     context.number_of_vertices,
                 );
+            }
+            if O::ENABLED {
+                observer.automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
             }
             if context.use_schreier_sims {
                 context

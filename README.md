@@ -21,6 +21,66 @@ Given a graph, `canonaut` finds:
 - **Canonical form** — a unique representative of the isomorphism class; two graphs are isomorphic iff their canonical forms are identical
 - **Automorphism group** — generators of the symmetry group, plus orbit information and group size
 
+## `geng` — generating nonisomorphic graphs
+
+The native generator streams one representative of each simple undirected
+graph isomorphism class, without retaining the output set.
+
+```rust
+use canonaut::enumerate::{GraphEnumerator, EnumerateOptions};
+use std::ops::ControlFlow;
+
+let mut options = EnumerateOptions::new(6);
+options.connected = true;
+let mut generator = GraphEnumerator::new(options).unwrap();
+let stats = generator.generate(|graph| {
+    // Borrowed adjacency: one MSB-first machine word per vertex.
+    // Copy it here to retain a graph, or call graph.write_graph6(&mut writer).
+    assert_eq!(graph.order(), 6);
+    ControlFlow::Continue(()) // Break(()) stops early
+}).unwrap();
+assert_eq!(stats.graphs, 112);
+```
+
+`EnumerateOptions` supports inclusive `min_edges`, `max_edges`, `min_degree`, and
+`max_degree` bounds, `connected`, and `canonical` output. `count()` enumerates
+without encoding output. Each run returns a total and edge-count histogram;
+the generator can be reused after completion or early termination. Impossible
+constraints produce zero graphs; reversed explicit intervals return an error.
+
+```sh
+cargo run --release --bin canonaut-enum -- -c 8 > connected8.g6
+cargo run --release --bin canonaut-enum -- -qu -d3 -D3 10
+cargo run --release --bin canonaut-enum -- -l 7 8:12 > canonical7.g6
+```
+
+The CLI supports `-c`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, and `-h`; see
+`canonaut-enum --help`. Graph6 is the default output, one graph per line. `-u` counts
+only and `-q` suppresses the stderr summary. An edge argument `E` means exactly
+`E` edges; `MIN:MAX` is inclusive, with `MIN:0` meaning no upper bound when
+`MIN > 0`, as in C geng. The library also provides `graph6::write_graph6` for
+existing `DenseGraph` values.
+
+Dense requests are generated through complements. Complementation is a
+bijection on isomorphism classes that maps `e` edges to `n(n-1)/2 - e` and
+degree `d` to `n - 1 - d`. Requests whose degree bounds are symmetric
+(`min_degree + max_degree = n - 1`, including no degree bounds) generate only
+graphs with at most half of the possible edges and also emit their
+complements. Connected requests generate edge counts above half as
+complements of graphs whose complement is connected. The output set is
+unchanged; graphs from the dense side carry complement labels.
+
+This first implementation supports orders 1–64 on 64-bit targets and 1–32 on
+32-bit targets. Subset tables can grow exponentially; the default 256 MiB
+table budget is checked before allocation. Use `table_memory_limit` or
+`--table-memory-mib=N` to change it, or reduce the order/maximum degree.
+Degree bounds are tightened automatically before sizing tables. Connected
+requests with `n - 1` edges use a specialized tree-generation path.
+Sparse6, restricted graph classes, res/mod splitting, and Python bindings for
+generation are not implemented. Output order is not guaranteed to match C.
+See [the validation notes](repro/geng_review.md) for reference comparisons and
+regression checks.
+
 ## `DenseGraph` — building a graph
 
 `DenseGraph` stores adjacency as a flat bit-matrix and tracks its own directedness and (optional) vertex coloring.
@@ -342,6 +402,14 @@ compares against C `sparsenauty`, including all digraphs with loops on four
 vertices, colored graphs, symmetric families, the smoke corpus, and reuse
 across word boundaries. It requires `nausparse.h` alongside the nauty headers.
 
+With `GENG_REFERENCE` set to the C 2.8.9 `geng` executable,
+`--test enumerate_c_reference --test enumerate_exhaustive_c` compare complete `geng`
+output sets with C. The exhaustive suite checks every connectivity flag,
+degree interval and edge interval through order 7 (over 20,000 requests), every
+degree interval at order 8, minimal table budgets and early-stop prefixes:
+each request's isomorphism classes, edge histogram and per-graph constraints,
+in both output modes. Add `-- --include-ignored` for orders 9 and 10 and
+larger regular, tree, matching and dense families.
 Ordinary `cargo test` also checks sparse relabeling invariance, generators,
 input validation, large sparse storage, allocation reuse, and a committed
 C-reference regression case without requiring C dependencies.

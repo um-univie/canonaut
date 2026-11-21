@@ -101,3 +101,26 @@ fn sparse_search_has_a_linear_allocation_budget() {
     assert_eq!(manager.canonical_graph, graph);
 }
 
+#[test]
+fn warmed_enumeration_does_not_allocate_per_output() {
+    use canonaut::enumerate::{GraphEnumerator, EnumerateOptions};
+    use std::ops::ControlFlow;
+    for (canonical, tree) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut options = EnumerateOptions::new(8);
+        options.canonical = canonical;
+        options.connected = tree;
+        options.max_edges = tree.then_some(7);
+        let mut generator = GraphEnumerator::new(options).unwrap();
+        generator.count().unwrap();
+        REQUESTS.with(|n| n.set(0));
+        TRACK.with(|track| track.set(true));
+        let stats = generator.generate(|g| {
+            g.write_graph6(&mut std::io::sink()).unwrap();
+            ControlFlow::Continue(())
+        }).unwrap();
+        TRACK.with(|track| track.set(false));
+        assert_eq!(stats.graphs, if tree { 23 } else { 12346 });
+        // One edge-count histogram per run; no allocation per graph or record.
+        assert_eq!(REQUESTS.with(Cell::get), 1);
+    }
+}
