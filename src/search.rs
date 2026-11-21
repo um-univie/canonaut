@@ -139,6 +139,12 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
 pub(crate) trait AutomorphismObserver {
     const ENABLED: bool = true;
     fn automorphism(&mut self, permutation: &[u32]);
+    /// nauty's `userlevelproc` information, reported bottom-up as each
+    /// first-path level finishes: the vertex individualized there and the
+    /// size of its orbit under the stabilizer of the earlier ones. Every
+    /// generator reported before this call fixes the earlier first-path
+    /// vertices, so the generators are a strong generating set for that base.
+    fn level(&mut self, _vertex: u32, _orbit_size: u32) {}
 }
 impl AutomorphismObserver for () {
     const ENABLED: bool = false;
@@ -752,6 +758,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         );
     }
 
+    if O::ENABLED {
+        if let Some(vertex) = first_target_vertex {
+            observer.level(vertex as u32, same_orbit_count);
+        }
+    }
     if let Some(procedure) = context.user_level_procedure {
         procedure(
             labeling,

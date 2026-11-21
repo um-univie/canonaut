@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keep per-order state derived from the parent's call (as surge does).
   Requests otherwise served partly through complements are generated directly
   when pruned. Checked against C geng's `-t`, `-f`, `-tf` and `-b` output sets.
+- `group` module: `PermutationGroup` builds a stabilizer chain from
+  generators (deterministic Schreier–Sims) and reports the exact order,
+  membership, and every element without storing them; it stands in for
+  nauty's `naugroup`. `CanonautManager::automorphism_group` and
+  `automorphism_group_of_graph` return the full (optionally colour-preserving)
+  automorphism group. Checked by brute force on every graph up to order 6.
 - A graph6 writer and complete output-set comparisons against C geng 2.8.9.
 - Exhaustive geng differential suite against C geng: every connectivity flag,
   degree interval and edge interval through order 7, all degree intervals at
