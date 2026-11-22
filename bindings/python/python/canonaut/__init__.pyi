@@ -68,6 +68,8 @@ def enumerate_graphs(
     bipartite: bool = ...,
     canonical: bool = ...,
     graph6: bool = ...,
+    res: int = ...,
+    modulus: int = ...,
 ) -> Iterator[Union[list[tuple[int, int]], bytes]]: ...
 def count_graphs(
     n: int,
@@ -80,6 +82,8 @@ def count_graphs(
     triangle_free: bool = ...,
     square_free: bool = ...,
     bipartite: bool = ...,
+    res: int = ...,
+    modulus: int = ...,
 ) -> tuple[int, list[int]]: ...
 def from_graph6(data: Union[bytes, str]) -> list[tuple[int, list[tuple[int, int]]]]: ...
 def to_graph6(edges: Edges, *, nodes: Optional[Iterable[Node]] = ...) -> bytes: ...

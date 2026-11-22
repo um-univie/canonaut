@@ -11,8 +11,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Native `geng` library and CLI: streaming nonisomorphic simple graphs,
   inclusive edge/degree bounds, connectedness, count-only mode, graph6 output,
   and optional canonical labels. Subset-table allocations have a configurable
-  budget; orders are limited to one machine word. Sparse6 and res/mod
-  splitting are not yet supported.
+  budget; orders are limited to one machine word. Sparse6 is not yet
+  supported.
+- geng `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's
+  `res/mod` argument and Python's `res=`/`modulus=`. Parts are disjoint and
+  cover the output, so they can run in parallel; they are not the same parts
+  as C geng's. At order 11 and modulus 8 the largest part is about 1.3 times
+  the smallest.
 - Built-in restricted classes for geng: `EnumerateOptions::triangle_free`,
   `square_free` and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked
   against brute-force filtering through order 8, OEIS counts through order 10

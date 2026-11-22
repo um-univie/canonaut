@@ -472,6 +472,7 @@ fn enumerate_options(
     square_free: bool,
     bipartite: bool,
     canonical: bool,
+    (res, modulus): (u64, u64),
 ) -> PyResult<GraphEnumerator> {
     let mut options = EnumerateOptions::new(n);
     options.connected = connected;
@@ -483,6 +484,8 @@ fn enumerate_options(
     options.square_free = square_free;
     options.bipartite = bipartite;
     options.canonical = canonical;
+    options.res = res;
+    options.modulus = modulus;
     GraphEnumerator::new(options).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
@@ -500,7 +503,7 @@ fn enumerate_options(
 #[pyfunction]
 #[pyo3(signature = (n, *, connected=false, min_edges=0, max_edges=None, min_degree=0,
     max_degree=None, triangle_free=false, square_free=false, bipartite=false,
-    canonical=false, graph6=false))]
+    canonical=false, graph6=false, res=0, modulus=1))]
 #[allow(clippy::too_many_arguments)]
 fn enumerate_graphs(
     n: usize,
@@ -514,6 +517,8 @@ fn enumerate_graphs(
     bipartite: bool,
     canonical: bool,
     graph6: bool,
+    res: u64,
+    modulus: u64,
 ) -> PyResult<GraphIter> {
     let mut generator = enumerate_options(
         n,
@@ -526,6 +531,7 @@ fn enumerate_graphs(
         square_free,
         bipartite,
         canonical,
+        (res, modulus),
     )?;
     let (sender, receiver): (SyncSender<Item>, _) = sync_channel(1024);
     std::thread::spawn(move || {
@@ -553,7 +559,7 @@ fn enumerate_graphs(
 ///     The total and the number of graphs with each edge count.
 #[pyfunction]
 #[pyo3(signature = (n, *, connected=false, min_edges=0, max_edges=None, min_degree=0,
-    max_degree=None, triangle_free=false, square_free=false, bipartite=false))]
+    max_degree=None, triangle_free=false, square_free=false, bipartite=false, res=0, modulus=1))]
 #[allow(clippy::too_many_arguments)]
 fn count_graphs(
     py: Python<'_>,
@@ -566,6 +572,8 @@ fn count_graphs(
     triangle_free: bool,
     square_free: bool,
     bipartite: bool,
+    res: u64,
+    modulus: u64,
 ) -> PyResult<(u64, Vec<u64>)> {
     let mut generator = enumerate_options(
         n,
@@ -578,6 +586,7 @@ fn count_graphs(
         square_free,
         bipartite,
         false,
+        (res, modulus),
     )?;
     let stats = py
         .allow_threads(|| generator.count())

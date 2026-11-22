@@ -57,7 +57,8 @@ cargo run --release --bin canonaut-enum -- -qu -d3 -D3 10
 cargo run --release --bin canonaut-enum -- -l 7 8:12 > canonical7.g6
 ```
 
-The CLI supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, and `-h`; see
+The CLI supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, `-h`, and
+`res/mod`; see
 `canonaut-enum --help`. Graph6 is the default output, one graph per line. `-u` counts
 only and `-q` suppresses the stderr summary. An edge argument `E` means exactly
 `E` edges; `MIN:MAX` is inclusive, with `MIN:0` meaning no upper bound when
@@ -81,8 +82,32 @@ Degree bounds are tightened automatically before sizing tables. Connected
 requests with `n - 1` edges use a specialized tree-generation path.
 Restricted classes are checked as each vertex is added, rather than while
 enumerating candidate neighbourhoods as C geng does; at order 12 they take
-about 4-6 times as long as C. Sparse6, other built-in classes and res/mod
-splitting are not implemented. Python exposes generation as `canonaut.enumerate_graphs`.
+about 4-6 times as long as C. Sparse6 and other built-in classes are not
+implemented. Python exposes generation as `canonaut.enumerate_graphs`.
+
+`res` and `modulus` split a request into disjoint parts that together give
+the whole output, as C geng's `res/mod` argument does (the parts themselves
+differ from C's). `GraphEnumerator` is `Send`, so parts can run on separate threads:
+
+```rust
+let parts: u64 = 8;
+let total: u64 = std::thread::scope(|scope| {
+    let handles: Vec<_> = (0..parts)
+        .map(|res| {
+            let mut options = EnumerateOptions::new(10);
+            options.res = res;
+            options.modulus = parts;
+            scope.spawn(move || GraphEnumerator::new(options).unwrap().count().unwrap().graphs)
+        })
+        .collect();
+    handles.into_iter().map(|h| h.join().unwrap()).sum()
+});
+assert_eq!(total, 12_005_168);
+```
+
+```sh
+for r in 0 1 2 3; do canonaut-enum -q 11 $r/4 > part$r.g6 & done; wait
+```
 Output order is not guaranteed to match C.
 See [the validation notes](repro/geng_review.md) for reference comparisons and
 regression checks.

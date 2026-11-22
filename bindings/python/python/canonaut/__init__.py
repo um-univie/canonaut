@@ -346,6 +346,8 @@ def enumerate_graphs(
     bipartite=False,
     canonical=False,
     graph6=False,
+    res=0,
+    modulus=1,
 ):
     """
     Iterate over one graph from each isomorphism class on ``n`` vertices
@@ -368,6 +370,10 @@ def enumerate_graphs(
         Canonically label each graph.
     graph6 : bool
         Yield graph6 bytes instead of edge lists.
+    res, modulus : int
+        Generate only part ``res`` of ``modulus`` disjoint parts (C geng's
+        ``res/mod``); the parts together give the whole output, so they can
+        run in separate processes or threads.
 
     Examples
     --------
@@ -389,6 +395,8 @@ def enumerate_graphs(
         bipartite=bipartite,
         canonical=canonical,
         graph6=graph6,
+        res=res,
+        modulus=modulus,
     )
 
 
@@ -403,6 +411,8 @@ def count_graphs(
     triangle_free=False,
     square_free=False,
     bipartite=False,
+    res=0,
+    modulus=1,
 ):
     """
     Count `geng`'s graphs without creating them in Python.
@@ -429,6 +439,8 @@ def count_graphs(
         triangle_free=triangle_free,
         square_free=square_free,
         bipartite=bipartite,
+        res=res,
+        modulus=modulus,
     )
 
 

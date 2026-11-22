@@ -46,6 +46,8 @@ def enumerate_graphs(
     bipartite: bool = ...,
     canonical: bool = ...,
     graph6: bool = ...,
+    res: int = ...,
+    modulus: int = ...,
 ) -> GraphIter: ...
 def count_graphs(
     n: int,
@@ -58,6 +60,8 @@ def count_graphs(
     triangle_free: bool = ...,
     square_free: bool = ...,
     bipartite: bool = ...,
+    res: int = ...,
+    modulus: int = ...,
 ) -> tuple[int, list[int]]: ...
 def parse_graph6_lines(data: bytes) -> list[tuple[int, list[Edge]]]: ...
 def to_graph6(n: int, edges: list[Edge]) -> bytes: ...

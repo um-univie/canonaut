@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "Usage: canonaut-enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [file]
+const HELP: &str = "Usage: canonaut-enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [res/mod] [file]
 Generate one representative of each simple undirected graph isomorphism class.
   -c       connected graphs only
   -t       triangle-free graphs only
@@ -22,11 +22,11 @@ Generate one representative of each simple undirected graph isomorphism class.
   --help   show this help
   --table-memory-mib=N  subset-table budget (default 256 MiB)
 An edge argument E means exactly E edges; MIN:MAX is inclusive. MIN: and
-MIN:0 (when MIN > 0) have no upper bound. Output defaults to stdout;
+MIN:0 (when MIN > 0) have no upper bound. res/mod generates part res of mod
+disjoint parts whose union is the whole output (parts differ from C geng's). Output defaults to stdout;
 use '-' as the file for stdout.
 Orders: 1 through the machine word size. Large subset tables are rejected
-before allocation. Sparse6, other restricted classes, and res/mod are
-unsupported.
+before allocation. Sparse6 and other restricted classes are unsupported.
 ";
 
 struct Args {
@@ -135,16 +135,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
             index += 1;
         }
     }
-    if positional.get(index).is_some_and(|s| {
-        s.split_once('/').is_some_and(|(a, b)| {
+    if let Some((res, modulus)) = positional.get(index).and_then(|s| {
+        s.split_once('/').filter(|(a, b)| {
             !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
         })
     }) {
-        return Err("res/mod splitting is unsupported".into());
+        result.options.res = number(res)? as u64;
+        result.options.modulus = number(modulus)? as u64;
+        index += 1;
     }
     result.file = positional.get(index).filter(|s| *s != "-").cloned();
     if positional.len() > index + 1 {
-        return Err("too many positional arguments; res/mod splitting is unsupported".into());
+        return Err("too many positional arguments (see --help)".into());
     }
     Ok(Some(result))
 }

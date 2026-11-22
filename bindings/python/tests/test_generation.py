@@ -60,6 +60,19 @@ class TestEnumerateGraphs(unittest.TestCase):
         first = list(itertools.islice(canonaut.enumerate_graphs(9), 100))
         self.assertEqual(len(first), 100)
 
+    def test_res_mod_parts_partition_the_output(self):
+        whole = sorted(canonaut.enumerate_graphs(7, canonical=True, graph6=True))
+        parts = sorted(
+            g
+            for res in range(5)
+            for g in canonaut.enumerate_graphs(7, canonical=True, graph6=True, res=res, modulus=5)
+        )
+        self.assertEqual(parts, whole)
+        total = sum(canonaut.count_graphs(9, res=r, modulus=3)[0] for r in range(3))
+        self.assertEqual(total, 274668)
+        with self.assertRaises(ValueError):
+            canonaut.count_graphs(5, res=2, modulus=2)
+
     def test_invalid_requests_raise(self):
         with self.assertRaises(ValueError):
             canonaut.enumerate_graphs(0)

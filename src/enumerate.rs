@@ -21,8 +21,10 @@
 //! before allocating them. Output order is not an API guarantee.
 //! Triangle-free, 4-cycle-free and bipartite graphs (C geng's `-t`, `-f`,
 //! `-b`) are built in; [`GraphEnumerator::generate_pruned`] provides C geng's `PRUNE` and
-//! `PREPRUNE` hooks for other hereditary restrictions. Sparse6 and C geng's
-//! res/mod splitting are not supported.
+//! `PREPRUNE` hooks for other hereditary restrictions.
+//! [`EnumerateOptions::res`] and [`EnumerateOptions::modulus`] split a request into
+//! disjoint parts that can run in parallel, as C geng's `res/mod` does.
+//! Sparse6 output is not supported.
 
 use crate::{
     refine::GraphContext,
@@ -278,6 +280,12 @@ pub struct EnumerateOptions {
     /// Maximum total bytes of subset, subset-orbit, and lookup table storage.
     /// Other working storage is O(order²). Defaults to 256 MiB.
     pub table_memory_limit: usize,
+    /// Generate only part `res` of `modulus` disjoint parts (C geng's
+    /// `res/mod`). The parts for `res` in `0..modulus` together give exactly
+    /// the unsplit output, so they can run in parallel. Defaults to `0` of `1`.
+    pub res: u64,
+    /// The number of parts; see [`res`](Self::res).
+    pub modulus: u64,
 }
 
 impl EnumerateOptions {
@@ -294,6 +302,8 @@ impl EnumerateOptions {
             square_free: false,
             bipartite: false,
             table_memory_limit: 256 * 1024 * 1024,
+            res: 0,
+            modulus: 1,
         }
     }
 }
@@ -307,6 +317,8 @@ pub enum EnumerateError {
     AllocationFailed,
     CountOverflow,
     Canonicalization(u32),
+    /// `modulus` is zero or `res` is not below it.
+    InvalidSplit,
 }
 impl fmt::Display for EnumerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -320,6 +332,7 @@ impl fmt::Display for EnumerateError {
             Self::AllocationFailed => write!(f, "could not allocate subset tables"),
             Self::CountOverflow => write!(f, "graph count exceeds u64"),
             Self::Canonicalization(code) => write!(f, "canonicalization failed (status {code})"),
+            Self::InvalidSplit => write!(f, "res must be less than a nonzero mod"),
         }
     }
 }
@@ -1033,6 +1046,48 @@ struct Output<V, P> {
     stats: EnumerationStats,
     visitor: V,
     pruner: P,
+    split: Option<Split>,
+}
+
+/// res/mod splitting: accepted graphs of order `level` are numbered in
+/// generation order, and only those numbered `res` modulo `modulus` are
+/// extended or emitted. Generation order is deterministic, so the parts are
+/// disjoint and cover the whole output.
+#[derive(Clone, Copy)]
+struct Split {
+    level: usize,
+    res: u64,
+    modulus: u64,
+    count: u64,
+}
+impl Split {
+    fn new(options: &EnumerateOptions) -> Option<Self> {
+        let n = options.order;
+        (options.modulus > 1).then(|| Self {
+            // At n - 3 the parts of order 11 are within about 1.3x of each
+            // other, while the work every part repeats above the split level
+            // stays negligible (n - 2 balances better but repeats ~2% per
+            // part). Order 1 is handled separately.
+            level: n.saturating_sub(3).clamp(2.min(n), n),
+            res: options.res,
+            modulus: options.modulus,
+            count: 0,
+        })
+    }
+}
+impl<V, P> Output<V, P> {
+    /// Whether an accepted graph of `order` vertices belongs to this part.
+    #[inline]
+    fn in_part(&mut self, order: usize) -> bool {
+        match &mut self.split {
+            Some(split) if split.level == order => {
+                let keep = split.count % split.modulus == split.res;
+                split.count += 1;
+                keep
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Mutable search state; the `Engine` holds the fixed tables.
@@ -1427,6 +1482,7 @@ impl Worker {
                     },
                     engine.order,
                 )
+                && out.in_part(n + 1)
             {
                 self.emit(
                     engine,
@@ -1443,12 +1499,13 @@ impl Worker {
                 tree: engine.tree,
                 rules: Some((&child_degrees[..n + 1], engine.order, engine.min_degree)),
             };
-            if let Some(child_rigid) = self.search.accept_intermediate(
+            let accepted = self.search.accept_intermediate(
                 &child[..n + 1],
                 &child_degrees[..n + 1],
                 orbits,
                 next_bounds,
-            )? {
+            )?;
+            if let Some(child_rigid) = accepted.filter(|_| out.in_part(n + 1)) {
                 self.extend(
                     engine,
                     child,
@@ -1503,6 +1560,9 @@ impl GraphEnumerator {
         let n = options.order;
         if !(1..=MAX_ORDER).contains(&n) {
             return Err(EnumerateError::UnsupportedOrder(n));
+        }
+        if options.res >= options.modulus {
+            return Err(EnumerateError::InvalidSplit);
         }
         if options.max_edges.is_some_and(|max| options.min_edges > max)
             || options
@@ -1713,9 +1773,10 @@ impl GraphEnumerator {
             stats: self.empty_stats(),
             visitor,
             pruner,
+            split: Split::new(&self.options),
         };
         if self.options.order == 1 {
-            if self.engine.feasible {
+            if self.engine.feasible && self.options.res == 0 {
                 self.worker.emit(&self.engine, &[0], &[0], 0, &mut out)?;
             }
             return Ok(out.stats);
