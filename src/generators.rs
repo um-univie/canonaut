@@ -101,7 +101,10 @@ pub fn generate_star_graph(number_of_vertices: usize) -> Vec<usize> {
 /// `vertex_count` vertices (a cycle plus its long diagonals).  `vertex_count`
 /// must be even and at least 4.
 fn cubic_circulant_base(vertex_count: usize) -> Vec<Vec<usize>> {
-    assert!(vertex_count >= 4 && vertex_count % 2 == 0, "base must be even and >= 4");
+    assert!(
+        vertex_count >= 4 && vertex_count % 2 == 0,
+        "base must be even and >= 4"
+    );
     let mut neighbors = vec![Vec::new(); vertex_count];
     let half = vertex_count / 2;
     for vertex in 0..vertex_count {
@@ -145,7 +148,8 @@ pub fn generate_cfi_graph(base_vertex_count: usize, twisted: bool) -> Vec<usize>
     let outer = |base_vertex: usize, edge_index: usize, bit: usize| {
         gadget_size * base_vertex + 2 * edge_index + bit
     };
-    let middle = |base_vertex: usize, subset_index: usize| gadget_size * base_vertex + 6 + subset_index;
+    let middle =
+        |base_vertex: usize, subset_index: usize| gadget_size * base_vertex + 6 + subset_index;
 
     // Even-size subsets of {0,1,2}, as bitmasks.
     const EVEN_SUBSETS: [usize; 4] = [0b000, 0b011, 0b101, 0b110];
@@ -200,7 +204,10 @@ pub fn generate_cfi_graph(base_vertex_count: usize, twisted: bool) -> Vec<usize>
 /// refinement-blind, and appear as the `had-*` family in the benchmark sets
 /// distributed with nauty/Traces and bliss.
 pub fn generate_hadamard_graph(order: usize) -> Vec<usize> {
-    assert!(order.is_power_of_two() && order >= 2, "Hadamard order must be a power of two");
+    assert!(
+        order.is_power_of_two() && order >= 2,
+        "Hadamard order must be a power of two"
+    );
     let vertex_count = 2 * order;
     let mut graph = generate_empty_graph(vertex_count);
     let words = words_needed(vertex_count) as u32;
@@ -226,7 +233,10 @@ pub fn generate_hadamard_graph(order: usize) -> Vec<usize> {
 /// automorphism group has order `prime_order * (prime_order - 1) / 2`, which
 /// makes the family useful as ground truth as well as a stress case.
 pub fn generate_paley_graph(prime_order: usize) -> Vec<usize> {
-    assert!(prime_order % 4 == 1, "Paley graphs need a prime order = 1 (mod 4)");
+    assert!(
+        prime_order % 4 == 1,
+        "Paley graphs need a prime order = 1 (mod 4)"
+    );
     let mut is_residue = vec![false; prime_order];
     for value in 1..prime_order {
         is_residue[(value * value) % prime_order] = true;

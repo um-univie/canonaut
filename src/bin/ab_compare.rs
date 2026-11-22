@@ -82,8 +82,14 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let family = args.get(1).expect("usage: ab_compare <family> <n> [rounds]");
-    let vertex_count: usize = args.get(2).expect("usage: ab_compare <family> <n> [rounds]").parse().unwrap();
+    let family = args
+        .get(1)
+        .expect("usage: ab_compare <family> <n> [rounds]");
+    let vertex_count: usize = args
+        .get(2)
+        .expect("usage: ab_compare <family> <n> [rounds]")
+        .parse()
+        .unwrap();
     let rounds: usize = args.get(3).map(|a| a.parse().unwrap()).unwrap_or(40);
 
     let graph = match family.as_str() {

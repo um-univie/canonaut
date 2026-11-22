@@ -2,7 +2,7 @@
 //! executable in GENG_REFERENCE, in addition to the usual C oracle setup.
 #![cfg(feature = "c-nauty-bench")]
 use canonaut::{
-    enumerate::{EnumeratedGraph, GraphEnumerator, EnumerateOptions, EnumeratePrune},
+    enumerate::{EnumerateOptions, EnumeratePrune, EnumeratedGraph, GraphEnumerator},
     graph6::{parse_graph6, write_graph6},
     structs::CanonautManager,
 };
@@ -12,7 +12,11 @@ fn compare(options: EnumerateOptions) {
     compare_with(options, &[], None);
 }
 /// Compare with extra C geng switches, emulated here by `pruner`.
-fn compare_with(options: EnumerateOptions, flags: &[&str], pruner: Option<&mut dyn EnumeratePrune>) {
+fn compare_with(
+    options: EnumerateOptions,
+    flags: &[&str],
+    pruner: Option<&mut dyn EnumeratePrune>,
+) {
     let n = options.order;
     let lower = options
         .min_edges
@@ -23,7 +27,14 @@ fn compare_with(options: EnumerateOptions, flags: &[&str], pruner: Option<&mut d
         .unwrap_or(n * (n - 1) / 2)
         .min(n * options.max_degree.unwrap_or(n - 1).min(n - 1) / 2);
     if lower > upper {
-        assert_eq!(GraphEnumerator::new(options).unwrap().count().unwrap().graphs, 0);
+        assert_eq!(
+            GraphEnumerator::new(options)
+                .unwrap()
+                .count()
+                .unwrap()
+                .graphs,
+            0
+        );
         return; // C reports an argument error for mathematically impossible bounds.
     }
     let executable = std::env::var_os("GENG_REFERENCE")

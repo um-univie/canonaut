@@ -8,8 +8,8 @@
 //! [`DenseGraph::new`] and [`DenseGraph::add_edge`], then pass it directly to
 //! [`CanonautManager::canonize_graph`](crate::structs::CanonautManager::canonize_graph).
 
-use crate::structs::BitSetOpsMSB0;
 use crate::bit_ops::{W, WMASK};
+use crate::structs::BitSetOpsMSB0;
 use crate::utilities::words_needed;
 
 /// An immutable adjacency slice with validated dimensions and zero padding.
@@ -68,17 +68,24 @@ impl<'a> ValidatedGraph<'a> {
         // n*m is strictly increasing, with m = ceil(n/W).
         let words = ((len - 1) / W).isqrt() + 1;
         let vertices = len / words;
-        assert!(len % words == 0 && words_needed(vertices) == words,
-            "graph slice length does not correspond to a valid (n, m) pair");
+        assert!(
+            len % words == 0 && words_needed(vertices) == words,
+            "graph slice length does not correspond to a valid (n, m) pair"
+        );
         Self::with_order(adjacency, vertices)
     }
 
     pub(crate) fn with_order(adjacency: &'a [usize], vertices: usize) -> Self {
-        assert!(vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
-            "graph order exceeds the supported limit");
+        assert!(
+            vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
+            "graph order exceeds the supported limit"
+        );
         let words = words_needed(vertices);
-        assert_eq!(adjacency.len(), vertices * words,
-            "graph slice length does not match the vertex count");
+        assert_eq!(
+            adjacency.len(),
+            vertices * words,
+            "graph slice length does not match the vertex count"
+        );
         let used = vertices % W;
         if used != 0 {
             // Reduce first, then test once: the single-word case vectorizes.
@@ -86,12 +93,21 @@ impl<'a> ValidatedGraph<'a> {
             let last_words = if words == 1 {
                 adjacency.iter().fold(0, |bits, &word| bits | word)
             } else {
-                adjacency.chunks_exact(words).fold(0, |bits, row| bits | row[words - 1])
+                adjacency
+                    .chunks_exact(words)
+                    .fold(0, |bits, row| bits | row[words - 1])
             };
-            assert_eq!(last_words & (usize::MAX >> used), 0,
-                "graph padding bits must be zero");
+            assert_eq!(
+                last_words & (usize::MAX >> used),
+                0,
+                "graph padding bits must be zero"
+            );
         }
-        Self { adjacency, number_of_vertices: vertices, words_per_vertex: words }
+        Self {
+            adjacency,
+            number_of_vertices: vertices,
+            words_per_vertex: words,
+        }
     }
 }
 
@@ -122,8 +138,10 @@ pub struct SparseGraph {
 impl SparseGraph {
     /// An edgeless graph. Offsets for isolated vertices are unused.
     pub fn new(number_of_vertices: usize) -> Self {
-        assert!(number_of_vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
-            "graph order exceeds the supported limit");
+        assert!(
+            number_of_vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
+            "graph order exceeds the supported limit"
+        );
         Self {
             number_of_vertices: number_of_vertices as u32,
             edge_indices: vec![0; number_of_vertices],
@@ -149,9 +167,14 @@ impl SparseGraph {
         let mut graph = Self::new(n);
         let mut arcs = Vec::with_capacity(pairs.len());
         for &(v, w) in pairs {
-            assert!(v < n && w < n, "sparse edge endpoint is outside the vertex range");
+            assert!(
+                v < n && w < n,
+                "sparse edge endpoint is outside the vertex range"
+            );
             arcs.push((v, w));
-            if !directed && v != w { arcs.push((w, v)); }
+            if !directed && v != w {
+                arcs.push((w, v));
+            }
         }
         arcs.sort_unstable();
         arcs.dedup();
@@ -171,11 +194,18 @@ impl SparseGraph {
 
     /// Borrows one neighbor list. Panics on an invalid vertex or CSR row.
     pub fn neighbors(&self, vertex: usize) -> &[u32] {
-        assert!(vertex < self.number_of_vertices as usize, "vertex out of range");
+        assert!(
+            vertex < self.number_of_vertices as usize,
+            "vertex out of range"
+        );
         let degree = self.vertex_out_degrees[vertex] as usize;
-        if degree == 0 { return &[]; }
+        if degree == 0 {
+            return &[];
+        }
         let start = self.edge_indices[vertex];
-        let end = start.checked_add(degree).expect("sparse row range overflow");
+        let end = start
+            .checked_add(degree)
+            .expect("sparse row range overflow");
         &self.adjacency_list[start..end]
     }
 
@@ -273,8 +303,8 @@ impl DenseGraph {
 
     pub(crate) fn has_loops(&self) -> bool {
         (0..self.number_of_vertices()).any(|v| {
-            self.adjacency[v * self.words_per_vertex as usize + v / W]
-                & (1usize << (WMASK - v % W)) != 0
+            self.adjacency[v * self.words_per_vertex as usize + v / W] & (1usize << (WMASK - v % W))
+                != 0
         })
     }
 
@@ -294,7 +324,8 @@ impl DenseGraph {
     /// Panics if either vertex is out of range.
     pub fn has_edge(&self, vertex1: usize, vertex2: usize) -> bool {
         assert!(
-            vertex1 < self.number_of_vertices as usize && vertex2 < self.number_of_vertices as usize,
+            vertex1 < self.number_of_vertices as usize
+                && vertex2 < self.number_of_vertices as usize,
             "vertex out of range: has_edge({vertex1}, {vertex2}) on a graph with {} vertices",
             self.number_of_vertices
         );
@@ -312,8 +343,10 @@ impl DenseGraph {
             !self.directed,
             "add_edge() called on a directed DenseGraph; use add_arc() instead"
         );
-        assert!(vertex1 < self.number_of_vertices() && vertex2 < self.number_of_vertices(),
-            "vertex out of range");
+        assert!(
+            vertex1 < self.number_of_vertices() && vertex2 < self.number_of_vertices(),
+            "vertex out of range"
+        );
         add_one_edge(&mut self.adjacency, vertex1, vertex2, self.words_per_vertex);
     }
 
@@ -328,9 +361,16 @@ impl DenseGraph {
             self.directed,
             "add_arc() called on an undirected DenseGraph; use add_edge(), or construct with DenseGraph::new_directed()"
         );
-        assert!(source_vertex < self.number_of_vertices() && target_vertex < self.number_of_vertices(),
-            "vertex out of range");
-        add_one_arc(&mut self.adjacency, source_vertex, target_vertex, self.words_per_vertex);
+        assert!(
+            source_vertex < self.number_of_vertices() && target_vertex < self.number_of_vertices(),
+            "vertex out of range"
+        );
+        add_one_arc(
+            &mut self.adjacency,
+            source_vertex,
+            target_vertex,
+            self.words_per_vertex,
+        );
     }
 
     /// Attaches a vertex coloring: `colors[v]` is an arbitrary `u32` color for
@@ -409,7 +449,12 @@ pub fn add_one_edge(graph: &mut [usize], vertex1: usize, vertex2: usize, words_p
 ///
 /// Sets bit `target_vertex` in row `source_vertex` only; use together with the `digraph` option.
 /// `words_per_vertex` is `= ⌈n/64⌉`.
-pub fn add_one_arc(graph: &mut [usize], source_vertex: usize, target_vertex: usize, words_per_vertex: u32) {
+pub fn add_one_arc(
+    graph: &mut [usize],
+    source_vertex: usize,
+    target_vertex: usize,
+    words_per_vertex: u32,
+) {
     let source_row = get_graph_row_mut(graph, source_vertex, words_per_vertex);
     source_row.set_bit(target_vertex);
 }

@@ -1,5 +1,5 @@
 //! `GraphEnumerator::generate_pruned`: hook semantics and call order.
-use canonaut::enumerate::{EnumeratedGraph, GraphEnumerator, EnumerateOptions, EnumeratePrune};
+use canonaut::enumerate::{EnumerateOptions, EnumeratePrune, EnumeratedGraph, GraphEnumerator};
 use std::{collections::BTreeSet, ops::ControlFlow};
 
 fn bit(v: usize) -> usize {

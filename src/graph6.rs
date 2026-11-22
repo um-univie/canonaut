@@ -8,7 +8,7 @@
 //! Adjacency: upper triangle (j=1..n-1, i=0..j-1), LSB-right packed 6 bits/byte,
 //! each byte stored as value + 63.
 
-use crate::structs::graph::{add_one_edge, DenseGraph};
+use crate::structs::graph::{DenseGraph, add_one_edge};
 use crate::utilities::words_needed;
 
 #[derive(Debug, PartialEq)]
@@ -44,7 +44,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     let input = input.strip_prefix(b">>graph6<<").unwrap_or(input);
 
     // Strip trailing CR/LF
-    let input = match input.iter().rposition(|&byte| byte != b'\n' && byte != b'\r') {
+    let input = match input
+        .iter()
+        .rposition(|&byte| byte != b'\n' && byte != b'\r')
+    {
         Some(last) => &input[..=last],
         None => return Err(Graph6Error::EmptyInput),
     };
@@ -66,7 +69,9 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     } else {
         (1, 4)
     };
-    let size_bytes = input.get(size_start..size_end).ok_or(Graph6Error::UnexpectedEnd)?;
+    let size_bytes = input
+        .get(size_start..size_end)
+        .ok_or(Graph6Error::UnexpectedEnd)?;
     let mut vertex_count = 0usize;
     for &byte in size_bytes {
         if !(63..=126).contains(&byte) {
@@ -77,8 +82,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     if vertex_count > (crate::consts::ALGORITHM_INFINITY - 2) as usize {
         return Err(Graph6Error::UnsupportedOrder);
     }
-    let adjacency_bits = vertex_count.checked_mul(vertex_count.saturating_sub(1))
-        .ok_or(Graph6Error::UnsupportedOrder)? / 2;
+    let adjacency_bits = vertex_count
+        .checked_mul(vertex_count.saturating_sub(1))
+        .ok_or(Graph6Error::UnsupportedOrder)?
+        / 2;
     let required_bytes = adjacency_bits.div_ceil(6);
     let adjacency_data = &input[size_end..];
     if adjacency_data.len() < required_bytes {
@@ -89,7 +96,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     }
     // Validate each byte once before allocating, rather than up to six times
     // in the adjacency loop. Invalid/truncated input cannot trigger large allocations.
-    if let Some(&byte) = adjacency_data.iter().find(|&&byte| !(63..=126).contains(&byte)) {
+    if let Some(&byte) = adjacency_data
+        .iter()
+        .find(|&&byte| !(63..=126).contains(&byte))
+    {
         return Err(Graph6Error::InvalidByte(byte));
     }
     let padding = (6 - adjacency_bits % 6) % 6;
@@ -97,7 +107,8 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
         return Err(Graph6Error::InvalidPadding);
     }
     let words_per_vertex = words_needed(vertex_count) as u32;
-    let graph_words = vertex_count.checked_mul(words_per_vertex as usize)
+    let graph_words = vertex_count
+        .checked_mul(words_per_vertex as usize)
         .filter(|&words| words <= isize::MAX as usize / size_of::<usize>())
         .ok_or(Graph6Error::UnsupportedOrder)?;
     let mut adjacency = vec![0usize; graph_words];
@@ -220,8 +231,8 @@ pub(crate) fn write_graph6_adjacency(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structs::graph::get_graph_row;
     use crate::structs::BitSetOpsMSB0;
+    use crate::structs::graph::get_graph_row;
 
     fn edge(graph: &DenseGraph, row: usize, column: usize) -> bool {
         get_graph_row(&graph.adjacency, row, graph.words_per_vertex).is_bit_set(column)
@@ -303,7 +314,11 @@ mod tests {
         assert_eq!(graph.number_of_vertices, 4);
         for row in 0..4 {
             for column in 0..4 {
-                assert_eq!(edge(&graph, row, column), row != column, "K4 edge({row},{column})");
+                assert_eq!(
+                    edge(&graph, row, column),
+                    row != column,
+                    "K4 edge({row},{column})"
+                );
             }
         }
         assert_eq!(edge_count(&graph), 6);
@@ -350,8 +365,14 @@ mod tests {
         let without = b"A_";
         let parsed_with_header = parse_graph6(with_header).unwrap();
         let parsed_without_header = parse_graph6(without).unwrap();
-        assert_eq!(parsed_with_header.number_of_vertices, parsed_without_header.number_of_vertices);
-        assert_eq!(parsed_with_header.adjacency, parsed_without_header.adjacency);
+        assert_eq!(
+            parsed_with_header.number_of_vertices,
+            parsed_without_header.number_of_vertices
+        );
+        assert_eq!(
+            parsed_with_header.adjacency,
+            parsed_without_header.adjacency
+        );
     }
 
     #[test]
@@ -383,27 +404,18 @@ mod tests {
 
     #[test]
     fn err_sparse6_prefix() {
-        assert_eq!(
-            parse_graph6(b":Bw"),
-            Err(Graph6Error::NotGraph6Format)
-        );
+        assert_eq!(parse_graph6(b":Bw"), Err(Graph6Error::NotGraph6Format));
     }
 
     #[test]
     fn err_digraph6_prefix() {
-        assert_eq!(
-            parse_graph6(b"&Bw"),
-            Err(Graph6Error::NotGraph6Format)
-        );
+        assert_eq!(parse_graph6(b"&Bw"), Err(Graph6Error::NotGraph6Format));
     }
 
     #[test]
     fn err_invalid_byte() {
         // 'B' → n=3; space (0x20=32) is < 63 → invalid adjacency byte
-        assert_eq!(
-            parse_graph6(b"B\x20"),
-            Err(Graph6Error::InvalidByte(0x20))
-        );
+        assert_eq!(parse_graph6(b"B\x20"), Err(Graph6Error::InvalidByte(0x20)));
     }
 
     #[test]
@@ -425,7 +437,10 @@ mod tests {
             }
             // A payload byte after the size keeps CR/LF size bytes from being
             // stripped as line terminators.
-            for size in [vec![126, 63, 63, 126], vec![126, 126, 63, 63, 63, 63, 63, 126]] {
+            for size in [
+                vec![126, 63, 63, 126],
+                vec![126, 126, 63, 63, 63, 63, 63, 126],
+            ] {
                 let start = if size.len() == 4 { 1 } else { 2 };
                 for i in start..size.len() {
                     // A '~' second byte switches to the long encoding, but all
@@ -439,7 +454,10 @@ mod tests {
         }
         assert_eq!(parse_graph6(b"~?? "), Err(Graph6Error::InvalidByte(32)));
         assert_eq!(parse_graph6(b"~~????? "), Err(Graph6Error::InvalidByte(32)));
-        assert_eq!(parse_graph6(b"~~~~~~~~"), Err(Graph6Error::UnsupportedOrder));
+        assert_eq!(
+            parse_graph6(b"~~~~~~~~"),
+            Err(Graph6Error::UnsupportedOrder)
+        );
     }
 
     #[test]

@@ -117,7 +117,9 @@ impl BitSetOpsMSB0 for [usize] {
         for (word_offset, &word) in self.get(word_index + 1..)?.iter().enumerate() {
             if word != 0 {
                 let found_word_index = word_index + 1 + word_offset;
-                return Some(found_word_index * usize::BITS as usize + word.leading_zeros() as usize);
+                return Some(
+                    found_word_index * usize::BITS as usize + word.leading_zeros() as usize,
+                );
             }
         }
 

@@ -43,24 +43,24 @@
 // nauty port helpers are retained for reference, but are not part of the API.
 #[allow(dead_code)]
 pub(crate) mod bit_ops;
-pub mod generators;
-pub mod enumerate;
-pub mod group;
-pub mod graph6;
-#[allow(dead_code)]
-pub(crate) mod simd_ops;
 pub(crate) mod consts;
+pub mod enumerate;
+pub mod generators;
+pub mod graph6;
+pub mod group;
 pub mod io;
 #[allow(dead_code)]
 pub(crate) mod refine;
-pub(crate) mod sparse;
 #[allow(dead_code)]
 pub(crate) mod rng;
 #[allow(dead_code)]
-pub(crate) mod support;
-#[allow(dead_code)]
 pub(crate) mod search;
+#[allow(dead_code)]
+pub(crate) mod simd_ops;
+pub(crate) mod sparse;
 pub mod structs;
+#[allow(dead_code)]
+pub(crate) mod support;
 pub mod utilities;
 
 #[cfg(test)]

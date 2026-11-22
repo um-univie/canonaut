@@ -5,6 +5,7 @@
 //! Search options and working contexts are internal implementation details.
 
 use crate::consts::ALGORITHM_INFINITY;
+use crate::group::PermutationGroup;
 use crate::io::OutputStream;
 use crate::refine::DISPATCH_GRAPH;
 use crate::refine::GraphContext;
@@ -14,7 +15,6 @@ use crate::structs::{
     schreier_arena::SchreierSims,
     target_cell::TargetCellNodePool,
 };
-use crate::group::PermutationGroup;
 use crate::utilities::words_needed;
 
 /// All mutable state threaded through a single canonicalization search.
@@ -78,7 +78,20 @@ pub(crate) struct AlgorithmContext {
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     /// Vertex-invariant procedure for pruning the search tree.
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32, &mut GraphContext) -> (),
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            u32,
+            u32,
+            &mut [u32],
+            u32,
+            bool,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
     >,
     /// Output stream for automorphism/marker output.
     pub outfile: OutputStream,
@@ -443,7 +456,20 @@ pub(crate) struct CanonautOptions {
     pub user_canonical_procedure:
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32, &mut GraphContext) -> (),
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            u32,
+            u32,
+            &mut [u32],
+            u32,
+            bool,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
     >,
     pub target_cell_level: i32,
     pub min_invariant_level: i32,
@@ -766,7 +792,11 @@ impl CanonautManager {
     ///
     /// As [`canonize`](Self::canonize) and
     /// [`canonize_with_colors`](Self::canonize_with_colors).
-    pub fn automorphism_group(&mut self, graph: &[usize], colors: Option<&[u32]>) -> PermutationGroup {
+    pub fn automorphism_group(
+        &mut self,
+        graph: &[usize],
+        colors: Option<&[u32]>,
+    ) -> PermutationGroup {
         let validated = match colors {
             Some(colors) => {
                 assert_eq!(
@@ -786,8 +816,10 @@ impl CanonautManager {
     /// follows the graph as in [`canonize_graph`](Self::canonize_graph).
     pub fn automorphism_group_of_graph(&mut self, graph: &DenseGraph) -> PermutationGroup {
         let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
-        assert_eq!(graph.words_per_vertex as usize, validated.words_per_vertex,
-            "DenseGraph row stride does not match the vertex count");
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
         self.options.digraph = graph.is_directed() || graph.has_loops();
         self.group_of(&validated, graph.colors())
     }
@@ -802,7 +834,8 @@ impl CanonautManager {
                 self.generators.push(permutation.to_vec());
             }
             fn level(&mut self, vertex: u32, orbit_size: u32) {
-                self.levels.push((vertex, orbit_size, self.generators.len()));
+                self.levels
+                    .push((vertex, orbit_size, self.generators.len()));
             }
         }
         let mut collect = Collect {
@@ -830,8 +863,10 @@ impl CanonautManager {
     /// this is a plain uncolored [`canonize`](Self::canonize).
     pub fn canonize_graph(&mut self, graph: &DenseGraph) {
         let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
-        assert_eq!(graph.words_per_vertex as usize, validated.words_per_vertex,
-            "DenseGraph row stride does not match the vertex count");
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
         self.options.digraph = graph.is_directed() || graph.has_loops();
         self.run(&validated, graph.colors());
     }
@@ -843,8 +878,10 @@ impl CanonautManager {
     /// [`canonize_with_colors`](Self::canonize_with_colors).
     pub fn canonize_graph_with_colors(&mut self, graph: &DenseGraph, colors: &[u32]) {
         let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
-        assert_eq!(graph.words_per_vertex as usize, validated.words_per_vertex,
-            "DenseGraph row stride does not match the vertex count");
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
         self.options.digraph = graph.is_directed() || graph.has_loops();
         self.run(&validated, Some(colors));
     }
@@ -877,7 +914,7 @@ impl CanonautManager {
 #[cfg(test)]
 mod first_path_group_tests {
     use super::*;
-    use crate::enumerate::{GraphEnumerator, EnumerateOptions};
+    use crate::enumerate::{EnumerateOptions, GraphEnumerator};
     use std::collections::BTreeSet;
     use std::ops::ControlFlow;
 
@@ -890,7 +927,8 @@ mod first_path_group_tests {
             self.generators.push(permutation.to_vec());
         }
         fn level(&mut self, vertex: u32, orbit_size: u32) {
-            self.levels.push((vertex, orbit_size, self.generators.len()));
+            self.levels
+                .push((vertex, orbit_size, self.generators.len()));
         }
     }
 
@@ -917,14 +955,27 @@ mod first_path_group_tests {
                             _ => ((v * 5 + index) % 3) as u32,
                         })
                         .collect();
-                    let mut collect = Collect { generators: Vec::new(), levels: Vec::new() };
+                    let mut collect = Collect {
+                        generators: Vec::new(),
+                        levels: Vec::new(),
+                    };
                     let validated = ValidatedGraph::with_order(graph, n);
-                    manager.run_observed(&validated, (coloring > 0).then_some(&colors[..]), &mut collect);
+                    manager.run_observed(
+                        &validated,
+                        (coloring > 0).then_some(&colors[..]),
+                        &mut collect,
+                    );
                     if collect.generators.is_empty() {
                         continue;
                     }
-                    let fast = PermutationGroup::from_first_path(n, collect.generators.clone(), &collect.levels)
-                        .unwrap_or_else(|_| panic!("chain rejected: n {n} graph {index} coloring {coloring}"));
+                    let fast = PermutationGroup::from_first_path(
+                        n,
+                        collect.generators.clone(),
+                        &collect.levels,
+                    )
+                    .unwrap_or_else(|_| {
+                        panic!("chain rejected: n {n} graph {index} coloring {coloring}")
+                    });
                     let slow = PermutationGroup::from_generators(n, &collect.generators);
                     assert_eq!(fast.order(), slow.order());
                     let a: BTreeSet<_> = fast.elements().into_iter().collect();
@@ -942,9 +993,14 @@ mod first_path_group_tests {
             generate_cfi_graph(6, false),
             generate_hadamard_graph(8),
         ] {
-            let n = (1..=4096).find(|&n| n * words_needed(n) == graph.len()).unwrap();
+            let n = (1..=4096)
+                .find(|&n| n * words_needed(n) == graph.len())
+                .unwrap();
             let mut manager = CanonautManager::new(n);
-            let mut collect = Collect { generators: Vec::new(), levels: Vec::new() };
+            let mut collect = Collect {
+                generators: Vec::new(),
+                levels: Vec::new(),
+            };
             manager.run_observed(&ValidatedGraph::with_order(&graph, n), None, &mut collect);
             let fast = PermutationGroup::from_first_path(n, collect.generators, &collect.levels)
                 .unwrap_or_else(|_| panic!("chain rejected"));

@@ -1,5 +1,5 @@
 use canonaut::{
-    enumerate::{GraphEnumerator, EnumerateError, EnumerateOptions, MAX_ORDER},
+    enumerate::{EnumerateError, EnumerateOptions, GraphEnumerator, MAX_ORDER},
     graph6::{parse_graph6, write_graph6},
     structs::{CanonautManager, DenseGraph},
 };
@@ -8,7 +8,10 @@ use std::{collections::BTreeSet, ops::ControlFlow};
 #[test]
 fn known_counts_and_edge_distribution() {
     for (n, expected) in [1, 2, 4, 11, 34, 156, 1044, 12346].into_iter().enumerate() {
-        let stats = GraphEnumerator::new(EnumerateOptions::new(n + 1)).unwrap().count().unwrap();
+        let stats = GraphEnumerator::new(EnumerateOptions::new(n + 1))
+            .unwrap()
+            .count()
+            .unwrap();
         assert_eq!(stats.graphs, expected, "order {}", n + 1);
         assert!(stats.completed);
         assert_eq!(stats.by_edges.iter().sum::<u64>(), expected);
@@ -24,7 +27,11 @@ fn known_connected_counts() {
         let mut options = EnumerateOptions::new(n + 1);
         options.connected = true;
         assert_eq!(
-            GraphEnumerator::new(options).unwrap().count().unwrap().graphs,
+            GraphEnumerator::new(options)
+                .unwrap()
+                .count()
+                .unwrap()
+                .graphs,
             expected,
             "order {}",
             n + 1
@@ -115,7 +122,10 @@ fn bounds_equal_filtering_unrestricted_output() {
                             && (!connected || seen == 63)
                     })
                     .count();
-                let stats = GraphEnumerator::new(options.clone()).unwrap().count().unwrap();
+                let stats = GraphEnumerator::new(options.clone())
+                    .unwrap()
+                    .count()
+                    .unwrap();
                 assert_eq!(stats.graphs as usize, expected, "{options:?}");
             }
         }
@@ -188,12 +198,26 @@ fn inferred_degree_bounds_and_impossible_inputs() {
         options.min_degree = min_degree;
         options.max_edges = Some(max_edges);
         options.table_memory_limit = 0;
-        assert_eq!(GraphEnumerator::new(options).unwrap().count().unwrap().graphs, 0);
+        assert_eq!(
+            GraphEnumerator::new(options)
+                .unwrap()
+                .count()
+                .unwrap()
+                .graphs,
+            0
+        );
     }
     let mut single = EnumerateOptions::new(1);
     single.connected = true;
     single.max_degree = Some(0);
-    assert_eq!(GraphEnumerator::new(single).unwrap().count().unwrap().graphs, 1);
+    assert_eq!(
+        GraphEnumerator::new(single)
+            .unwrap()
+            .count()
+            .unwrap()
+            .graphs,
+        1
+    );
 }
 #[test]
 fn word_boundary_and_memory_limits() {
@@ -212,7 +236,11 @@ fn word_boundary_and_memory_limits() {
     let mut matching = EnumerateOptions::new(MAX_ORDER);
     matching.max_degree = Some(1);
     assert_eq!(
-        GraphEnumerator::new(matching).unwrap().count().unwrap().graphs,
+        GraphEnumerator::new(matching)
+            .unwrap()
+            .count()
+            .unwrap()
+            .graphs,
         (MAX_ORDER / 2 + 1) as u64
     );
     let mut options = EnumerateOptions::new(MAX_ORDER);
@@ -221,7 +249,14 @@ fn word_boundary_and_memory_limits() {
         Err(EnumerateError::TableMemoryLimit)
     ));
     options.min_degree = usize::MAX;
-    assert_eq!(GraphEnumerator::new(options).unwrap().count().unwrap().graphs, 0);
+    assert_eq!(
+        GraphEnumerator::new(options)
+            .unwrap()
+            .count()
+            .unwrap()
+            .graphs,
+        0
+    );
     let mut options = EnumerateOptions::new(8);
     options.table_memory_limit = 0;
     assert!(matches!(
@@ -239,7 +274,10 @@ fn word_boundary_and_memory_limits() {
     let mut options = EnumerateOptions::new(5);
     options.min_edges = 5;
     options.max_edges = Some(4);
-    assert!(matches!(GraphEnumerator::new(options), Err(EnumerateError::InvalidBounds)));
+    assert!(matches!(
+        GraphEnumerator::new(options),
+        Err(EnumerateError::InvalidBounds)
+    ));
 }
 #[test]
 fn independent_generators() {

@@ -25,7 +25,7 @@
 //! `cargo test --release --features c-nauty-bench --test enumerate_exhaustive_c -- --include-ignored`.
 #![cfg(feature = "c-nauty-bench")]
 use canonaut::{
-    enumerate::{EnumerationStats, GraphEnumerator, EnumerateError, EnumerateOptions, MAX_ORDER},
+    enumerate::{EnumerateError, EnumerateOptions, EnumerationStats, GraphEnumerator, MAX_ORDER},
     graph6::parse_graph6,
     structs::{CanonautManager, DenseGraph},
 };

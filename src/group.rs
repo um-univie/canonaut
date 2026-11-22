@@ -126,7 +126,10 @@ impl PermutationGroup {
                 continue;
             }
             let gens = &generators[..found.min(generators.len())];
-            if gens.iter().any(|g| base.iter().any(|&b| g[b as usize] != b)) {
+            if gens
+                .iter()
+                .any(|g| base.iter().any(|&b| g[b as usize] != b))
+            {
                 return Err(generators);
             }
             let mut position = vec![NOT_IN_ORBIT; degree];

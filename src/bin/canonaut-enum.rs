@@ -1,5 +1,5 @@
 //! A subset of nauty geng's command-line interface; see --help.
-use canonaut::enumerate::{GraphEnumerator, EnumerateOptions};
+use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
 use std::{
     io::{self, Write},
     ops::ControlFlow,

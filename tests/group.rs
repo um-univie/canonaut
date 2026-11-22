@@ -1,9 +1,9 @@
 use canonaut::{
+    enumerate::{EnumerateOptions, GraphEnumerator},
     generators::{
         generate_cfi_graph, generate_complete_graph, generate_cycle_graph, generate_paley_graph,
         generate_random_graph, generate_star_graph,
     },
-    enumerate::{GraphEnumerator, EnumerateOptions},
     group::PermutationGroup,
     structs::{CanonautManager, DenseGraph},
     utilities::words_needed,

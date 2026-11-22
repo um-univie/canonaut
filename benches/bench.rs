@@ -1,15 +1,14 @@
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main, SamplingMode};
-use std::hint::black_box;
 use canonaut::{
     generators::{
-        generate_cfi_graph, generate_complete_graph, generate_cycle_graph,
-        generate_hadamard_graph, generate_paley_graph, generate_path_graph,
-        generate_random_graph, generate_star_graph,
+        generate_cfi_graph, generate_complete_graph, generate_cycle_graph, generate_hadamard_graph,
+        generate_paley_graph, generate_path_graph, generate_random_graph, generate_star_graph,
     },
     graph6::parse_graph6_file,
     structs::{CanonautManager, ValidatedGraph},
     utilities::words_needed,
 };
+use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
+use std::hint::black_box;
 
 unsafe extern "C" {
     fn c_nauty_dense_canonize(
@@ -42,7 +41,12 @@ impl CNautyBuffers {
 }
 
 #[inline]
-fn run_c_nauty(graph: &[usize], c_nauty_buffers: &mut CNautyBuffers, words_per_vertex: i32, vertex_count: i32) {
+fn run_c_nauty(
+    graph: &[usize],
+    c_nauty_buffers: &mut CNautyBuffers,
+    words_per_vertex: i32,
+    vertex_count: i32,
+) {
     unsafe {
         c_nauty_dense_canonize(
             graph.as_ptr() as *mut u64,
@@ -86,15 +90,30 @@ fn bench_complete(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         let graph = generate_complete_graph(vertex_count);
 
-        group.bench_with_input(BenchmarkId::new("canonaut", vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("canonaut", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("nauty", vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("nauty", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -105,15 +124,30 @@ fn bench_cycle(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         let graph = generate_cycle_graph(vertex_count);
 
-        group.bench_with_input(BenchmarkId::new("canonaut", vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("canonaut", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("nauty", vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("nauty", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -124,15 +158,30 @@ fn bench_path(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         let graph = generate_path_graph(vertex_count);
 
-        group.bench_with_input(BenchmarkId::new("canonaut", vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("canonaut", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("nauty", vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("nauty", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -143,15 +192,30 @@ fn bench_star(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         let graph = generate_star_graph(vertex_count);
 
-        group.bench_with_input(BenchmarkId::new("canonaut", vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("canonaut", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("nauty", vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("nauty", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -162,15 +226,30 @@ fn bench_random(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         let graph = generate_random_graph(vertex_count, 0.5, 42);
 
-        group.bench_with_input(BenchmarkId::new("canonaut", vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("canonaut", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
 
-        group.bench_with_input(BenchmarkId::new("nauty", vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new("nauty", vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
@@ -195,7 +274,11 @@ fn bench_g6_batch(criterion: &mut Criterion) {
             .filter_map(Result::ok)
             .collect();
 
-        let max_vertex_count = graphs.iter().map(|graph| graph.number_of_vertices as usize).max().unwrap_or(16);
+        let max_vertex_count = graphs
+            .iter()
+            .map(|graph| graph.number_of_vertices as usize)
+            .max()
+            .unwrap_or(16);
 
         group.bench_function(format!("canonaut/{label}"), |bencher| {
             let mut manager = CanonautManager::new(max_vertex_count).with_canonization();
@@ -217,9 +300,16 @@ fn bench_g6_batch(criterion: &mut Criterion) {
                         c_nauty_buffers.labeling.resize(vertex_count, 0);
                         c_nauty_buffers.partition.resize(vertex_count, 0);
                         c_nauty_buffers.orbits.resize(vertex_count, 0);
-                        c_nauty_buffers.canonical_graph.resize(vertex_count * words_per_vertex, 0);
+                        c_nauty_buffers
+                            .canonical_graph
+                            .resize(vertex_count * words_per_vertex, 0);
                     }
-                    run_c_nauty(&graph.adjacency, &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32);
+                    run_c_nauty(
+                        &graph.adjacency,
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    );
                 }
             });
         });
@@ -243,17 +333,32 @@ fn bench_scaling(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         for (label, graph) in [
             ("cycle", generate_cycle_graph(vertex_count)),
-            ("path",  generate_path_graph(vertex_count)),
+            ("path", generate_path_graph(vertex_count)),
             ("random_p50", generate_random_graph(vertex_count, 0.5, 42)),
         ] {
-            group.bench_with_input(BenchmarkId::new(format!("canonaut/{label}"), vertex_count), &vertex_count, |bencher, _| {
-                let mut manager = CanonautManager::new(vertex_count).with_canonization();
-                bencher.iter(|| manager.canonize(black_box(&graph)));
-            });
-            group.bench_with_input(BenchmarkId::new(format!("nauty/{label}"), vertex_count), &vertex_count, |bencher, _| {
-                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-                bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-            });
+            group.bench_with_input(
+                BenchmarkId::new(format!("canonaut/{label}"), vertex_count),
+                &vertex_count,
+                |bencher, _| {
+                    let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                    bencher.iter(|| manager.canonize(black_box(&graph)));
+                },
+            );
+            group.bench_with_input(
+                BenchmarkId::new(format!("nauty/{label}"), vertex_count),
+                &vertex_count,
+                |bencher, _| {
+                    let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                    bencher.iter(|| {
+                        run_c_nauty(
+                            black_box(&graph),
+                            &mut c_nauty_buffers,
+                            words_per_vertex as i32,
+                            vertex_count as i32,
+                        )
+                    });
+                },
+            );
         }
     }
 
@@ -261,16 +366,31 @@ fn bench_scaling(criterion: &mut Criterion) {
         let words_per_vertex = words_needed(vertex_count);
         for (label, graph) in [
             ("complete", generate_complete_graph(vertex_count)),
-            ("star",     generate_star_graph(vertex_count)),
+            ("star", generate_star_graph(vertex_count)),
         ] {
-            group.bench_with_input(BenchmarkId::new(format!("canonaut/{label}"), vertex_count), &vertex_count, |bencher, _| {
-                let mut manager = CanonautManager::new(vertex_count).with_canonization();
-                bencher.iter(|| manager.canonize(black_box(&graph)));
-            });
-            group.bench_with_input(BenchmarkId::new(format!("nauty/{label}"), vertex_count), &vertex_count, |bencher, _| {
-                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-                bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-            });
+            group.bench_with_input(
+                BenchmarkId::new(format!("canonaut/{label}"), vertex_count),
+                &vertex_count,
+                |bencher, _| {
+                    let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                    bencher.iter(|| manager.canonize(black_box(&graph)));
+                },
+            );
+            group.bench_with_input(
+                BenchmarkId::new(format!("nauty/{label}"), vertex_count),
+                &vertex_count,
+                |bencher, _| {
+                    let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                    bencher.iter(|| {
+                        run_c_nauty(
+                            black_box(&graph),
+                            &mut c_nauty_buffers,
+                            words_per_vertex as i32,
+                            vertex_count as i32,
+                        )
+                    });
+                },
+            );
         }
     }
 
@@ -293,7 +413,11 @@ fn bench_hard(criterion: &mut Criterion) {
 
     let mut instances: Vec<(&str, usize, Vec<usize>)> = Vec::new();
     for base_vertex_count in [20usize, 40, 60, 100] {
-        instances.push(("cfi", 10 * base_vertex_count, generate_cfi_graph(base_vertex_count, false)));
+        instances.push((
+            "cfi",
+            10 * base_vertex_count,
+            generate_cfi_graph(base_vertex_count, false),
+        ));
     }
     for order in [64usize, 128, 256] {
         instances.push(("hadamard", 2 * order, generate_hadamard_graph(order)));
@@ -304,14 +428,29 @@ fn bench_hard(criterion: &mut Criterion) {
 
     for (label, vertex_count, graph) in instances {
         let words_per_vertex = words_needed(vertex_count);
-        group.bench_with_input(BenchmarkId::new(format!("canonaut/{label}"), vertex_count), &vertex_count, |bencher, _| {
-            let mut manager = CanonautManager::new(vertex_count).with_canonization();
-            bencher.iter(|| manager.canonize(black_box(&graph)));
-        });
-        group.bench_with_input(BenchmarkId::new(format!("nauty/{label}"), vertex_count), &vertex_count, |bencher, _| {
-            let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
-            bencher.iter(|| run_c_nauty(black_box(&graph), &mut c_nauty_buffers, words_per_vertex as i32, vertex_count as i32));
-        });
+        group.bench_with_input(
+            BenchmarkId::new(format!("canonaut/{label}"), vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = CanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize(black_box(&graph)));
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new(format!("nauty/{label}"), vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut c_nauty_buffers = CNautyBuffers::new(vertex_count, words_per_vertex);
+                bencher.iter(|| {
+                    run_c_nauty(
+                        black_box(&graph),
+                        &mut c_nauty_buffers,
+                        words_per_vertex as i32,
+                        vertex_count as i32,
+                    )
+                });
+            },
+        );
     }
 
     group.finish();

@@ -2000,7 +2000,12 @@ mod tests {
         assert!(!uses(&options));
         // Connected requests use a complement-side second engine.
         options.connected = true;
-        assert!(GraphEnumerator::new(options.clone()).unwrap().second.is_some());
+        assert!(
+            GraphEnumerator::new(options.clone())
+                .unwrap()
+                .second
+                .is_some()
+        );
         // All requested edge counts are at most half of 21.
         options.max_edges = Some(10);
         assert!(!uses(&options));

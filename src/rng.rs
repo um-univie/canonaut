@@ -126,7 +126,10 @@ mod tests {
 
         // Same seed should produce same sequence
         for _ in 0..10 {
-            assert_eq!(first_generator.next_random(), second_generator.next_random());
+            assert_eq!(
+                first_generator.next_random(),
+                second_generator.next_random()
+            );
         }
     }
 

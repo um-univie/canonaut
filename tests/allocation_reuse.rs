@@ -1,5 +1,8 @@
 //! Count requests on the test thread, excluding unrelated test-runner traffic.
-use canonaut::{generators::generate_random_graph, structs::{CanonautManager, ValidatedGraph}};
+use canonaut::{
+    generators::generate_random_graph,
+    structs::{CanonautManager, ValidatedGraph},
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -62,12 +65,17 @@ fn warmed_colored_and_uncolored_size_changes_do_not_allocate() {
 
 #[test]
 fn warmed_sparse_colored_directed_and_changing_orders_do_not_allocate() {
-    use canonaut::structs::{SparseGraph, SparseCanonautManager};
-    let large = SparseGraph::from_arcs(193, &(0..193).map(|v| (v, (v + 1) % 193)).collect::<Vec<_>>());
-    let small = SparseGraph::from_arcs(65, &[(0,1), (1,2), (3,3)]);
+    use canonaut::structs::{SparseCanonautManager, SparseGraph};
+    let large = SparseGraph::from_arcs(
+        193,
+        &(0..193).map(|v| (v, (v + 1) % 193)).collect::<Vec<_>>(),
+    );
+    let small = SparseGraph::from_arcs(65, &[(0, 1), (1, 2), (3, 3)]);
     let colors: Vec<_> = (0..65).map(|v| v % 5).collect();
     let empty = SparseGraph::new(0);
-    let mut manager = SparseCanonautManager::new(193).with_digraph().with_canonization();
+    let mut manager = SparseCanonautManager::new(193)
+        .with_digraph()
+        .with_canonization();
     for _ in 0..2 {
         manager.canonize_graph(&large);
         manager.canonize_graph_with_colors(&small, &colors);
@@ -86,7 +94,7 @@ fn warmed_sparse_colored_directed_and_changing_orders_do_not_allocate() {
 
 #[test]
 fn sparse_search_has_a_linear_allocation_budget() {
-    use canonaut::structs::{SparseGraph, SparseCanonautManager};
+    use canonaut::structs::{SparseCanonautManager, SparseGraph};
     let n = 20_000;
     let graph = SparseGraph::from_edges(n, &(1..n).map(|v| (v - 1, v)).collect::<Vec<_>>());
     let colors: Vec<_> = (0..n as u32).collect();
@@ -103,7 +111,7 @@ fn sparse_search_has_a_linear_allocation_budget() {
 
 #[test]
 fn warmed_enumeration_does_not_allocate_per_output() {
-    use canonaut::enumerate::{GraphEnumerator, EnumerateOptions};
+    use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
     use std::ops::ControlFlow;
     for (canonical, tree) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut options = EnumerateOptions::new(8);
@@ -114,10 +122,12 @@ fn warmed_enumeration_does_not_allocate_per_output() {
         generator.count().unwrap();
         REQUESTS.with(|n| n.set(0));
         TRACK.with(|track| track.set(true));
-        let stats = generator.generate(|g| {
-            g.write_graph6(&mut std::io::sink()).unwrap();
-            ControlFlow::Continue(())
-        }).unwrap();
+        let stats = generator
+            .generate(|g| {
+                g.write_graph6(&mut std::io::sink()).unwrap();
+                ControlFlow::Continue(())
+            })
+            .unwrap();
         TRACK.with(|track| track.set(false));
         assert_eq!(stats.graphs, if tree { 23 } else { 12346 });
         // One edge-count histogram per run; no allocation per graph or record.

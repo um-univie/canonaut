@@ -260,7 +260,6 @@ impl InputStream {
 
         // Consume characters until EOF.
         while let Some(character) = self.get_char() {
-
             // Stop at newline
             if character == '\n' as i32 {
                 break;
@@ -287,10 +286,16 @@ impl InputStream {
         }
     }
     pub fn is_current_interactive(&self) -> bool {
-        self.stack.last().map(|source| source.is_interactive).unwrap_or(false)
+        self.stack
+            .last()
+            .map(|source| source.is_interactive)
+            .unwrap_or(false)
     }
 
     pub fn current_filename(&self) -> &str {
-        self.stack.last().map(|source| source.name.as_str()).unwrap_or("")
+        self.stack
+            .last()
+            .map(|source| source.name.as_str())
+            .unwrap_or("")
     }
 }

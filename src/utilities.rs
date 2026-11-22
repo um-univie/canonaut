@@ -15,7 +15,10 @@ const WORD_SHIFT: u32 = WORD_SIZE.trailing_zeros();
 /// * `vertex_count` — number of elements; both slices must be at least `vertex_count` long.
 #[inline]
 pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count: u32) -> u32 {
-    if vertex_count == 0 || orbits.len() < vertex_count as usize || permutation.len() < vertex_count as usize {
+    if vertex_count == 0
+        || orbits.len() < vertex_count as usize
+        || permutation.len() < vertex_count as usize
+    {
         return 0;
     }
 
@@ -102,7 +105,8 @@ pub fn next_element(bitset: &[usize], words_per_vertex: u32, position: i32) -> O
         if word_index >= words_per_vertex as i32 {
             return None;
         }
-        remaining_word = bitset[word_index as usize] & ((usize::MAX >> 1) >> (position as usize & (WORD_SIZE - 1)));
+        remaining_word = bitset[word_index as usize]
+            & ((usize::MAX >> 1) >> (position as usize & (WORD_SIZE - 1)));
     }
 
     loop {

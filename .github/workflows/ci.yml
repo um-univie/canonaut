@@ -51,10 +51,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # Advisory until the tree has been run through `cargo fmt` once; the
-      # clippy gate below is enforced.
       - run: cargo fmt --all --check
-        continue-on-error: true
       - run: cargo clippy --all-targets -- -D warnings
 
   miri:

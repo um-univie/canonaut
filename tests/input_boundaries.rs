@@ -16,13 +16,19 @@ fn every_adjacency_entry_point_rejects_padding_before_search() {
             // Even an already-discrete colored partition must reject padding:
             // otherwise it reaches the unchecked canonical permutation directly.
             for entry in 0..5 {
-                assert!(catch_unwind(AssertUnwindSafe(|| match entry {
-                    0 => manager.canonize(&graph.adjacency),
-                    1 => manager.canonize_with_colors(&graph.adjacency, &colors),
-                    2 => manager.canonize_graph(&graph),
-                    3 => manager.canonize_graph_with_colors(&graph, &colors),
-                    _ => { ValidatedGraph::new(&graph.adjacency); }
-                })).is_err(), "n={n}, row={row}, entry={entry}");
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| match entry {
+                        0 => manager.canonize(&graph.adjacency),
+                        1 => manager.canonize_with_colors(&graph.adjacency, &colors),
+                        2 => manager.canonize_graph(&graph),
+                        3 => manager.canonize_graph_with_colors(&graph, &colors),
+                        _ => {
+                            ValidatedGraph::new(&graph.adjacency);
+                        }
+                    }))
+                    .is_err(),
+                    "n={n}, row={row}, entry={entry}"
+                );
             }
             // Rejected inputs leave the manager usable.
             graph.adjacency.fill(0);
@@ -50,7 +56,10 @@ fn validated_views_match_raw_search_across_word_boundaries() {
             }
             assert_eq!(raw.canonical_graph, checked.canonical_graph);
             assert_eq!(raw.orbits(), checked.orbits());
-            assert_eq!(raw.statistics().group_size1, checked.statistics().group_size1);
+            assert_eq!(
+                raw.statistics().group_size1,
+                checked.statistics().group_size1
+            );
         }
     }
 }
@@ -67,7 +76,9 @@ fn immutable_callback_observes_current_order_after_manager_shrinks() {
     }
     for schreier in [false, true] {
         let mut manager = CanonautManager::new(193).with_automorphism_callback(observe);
-        if schreier { manager = manager.with_schreier(); }
+        if schreier {
+            manager = manager.with_schreier();
+        }
         for n in [193, 65, 4] {
             manager.canonize(&generate_cycle_graph(n));
             assert_eq!(manager.statistics().group_size1, (2 * n) as f64);

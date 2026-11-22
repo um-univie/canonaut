@@ -2,12 +2,13 @@ use crate::{
     consts::ALGORITHM_INFINITY,
     io::OutputStream,
     refine::GraphContext,
-    support::{
-        labelorg, kill_requested, individualize_vertex, apply_refinement, fmperm_safe, mark_partition_fixed_points, prune_by_generators, select_target_cell,
-        check_build_consistency,
-    },
     simd_ops,
     structs::{BitSetOpsMSB0, manager::*},
+    support::{
+        apply_refinement, check_build_consistency, fmperm_safe, individualize_vertex,
+        kill_requested, labelorg, mark_partition_fixed_points, prune_by_generators,
+        select_target_cell,
+    },
     utilities::safe_orbjoin,
 };
 
@@ -19,7 +20,6 @@ pub fn multiply(number1: &mut f64, number2: &mut u32, factor: u32) {
         *number2 += 10;
     }
 }
-
 
 /// Checks `words_per_vertex`/`num_vertices` against the algorithm's internal limits,
 /// returning an error message if either is out of range (mirrors nauty's own limits).
@@ -80,7 +80,6 @@ pub fn validate_dispatch_vector(dispatch_vec: &DispatchVec) -> bool {
         && dispatch_vec.cheap_automorphism_check.is_some()
 }
 
-
 /// Finds generators for the automorphism group of a vertex-colored graph and
 /// optionally produces a canonically labeled isomorph.
 ///
@@ -130,8 +129,19 @@ pub fn canonicalize<const USE_INVARIANTS: bool>(
     graph_context: &mut GraphContext,
 ) {
     canonicalize_observed::<USE_INVARIANTS, ()>(
-        graph, labeling, partition, active, orbits, options, stats, workspace,
-        words_per_vertex, number_of_vertices, canonical_graph, graph_context, &mut (),
+        graph,
+        labeling,
+        partition,
+        active,
+        orbits,
+        options,
+        stats,
+        workspace,
+        words_per_vertex,
+        number_of_vertices,
+        canonical_graph,
+        graph_context,
+        &mut (),
     );
 }
 
@@ -153,7 +163,9 @@ impl AutomorphismObserver for () {
 }
 impl<F: FnMut(&[u32])> AutomorphismObserver for F {
     #[inline]
-    fn automorphism(&mut self, permutation: &[u32]) { self(permutation); }
+    fn automorphism(&mut self, permutation: &[u32]) {
+        self(permutation);
+    }
 }
 
 // Keep the existing managers' setup specialized at their call sites even now
@@ -318,7 +330,10 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
                 .clear_words(words_per_vertex as usize);
             vertex_index = 0;
             while vertex_index < options.algorithm_context.number_of_vertices {
-                options.algorithm_context.active.set_bit(vertex_index as usize);
+                options
+                    .algorithm_context
+                    .active
+                    .set_bit(vertex_index as usize);
                 while partition[vertex_index as usize] != 0 {
                     vertex_index += 1;
                 }
@@ -352,7 +367,10 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
     }
 
     if options.algorithm_context.use_schreier_sims {
-        options.algorithm_context.schreiersims.reset(options.algorithm_context.number_of_vertices as usize);
+        options
+            .algorithm_context
+            .schreiersims
+            .reset(options.algorithm_context.number_of_vertices as usize);
     }
 
     // Initialize orbits and stats
@@ -379,7 +397,8 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
     options.algorithm_context.canonical_match_level = -(1);
     options.algorithm_context.invariant_success_level = ALGORITHM_INFINITY as i32;
     options.algorithm_context.invariant_successes = 0;
-    options.algorithm_context.invariant_applications = options.algorithm_context.invariant_successes;
+    options.algorithm_context.invariant_applications =
+        options.algorithm_context.invariant_successes;
     options.algorithm_context.needs_short_prune = false;
 
     // Set up workspace.  Prefer the caller-supplied workspace if it is larger than
@@ -424,7 +443,8 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
         stats.error_status_code = 5;
     } else {
         if options.algorithm_context.get_canonical {
-            (options.algorithm_context.dispatch.update_canonical_graph).expect("non-null function pointer")(
+            (options.algorithm_context.dispatch.update_canonical_graph)
+                .expect("non-null function pointer")(
                 graph,
                 canonical_graph,
                 &options.algorithm_context.canonical_labeling,
@@ -457,7 +477,6 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
         }
         search_freedyn();
     }
-
 }
 
 /// Processes one node along the first (leftmost) path of the search tree.
@@ -527,7 +546,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         &mut context.active,
         &mut hash_code,
         context.dispatch.refine,
-        if USE_INVARIANTS { context.invariant_procedure } else { None },
+        if USE_INVARIANTS {
+            context.invariant_procedure
+        } else {
+            None
+        },
         context.min_invariant_level,
         context.max_invariant_level,
         context.invariant_argument,
@@ -557,7 +580,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     target_cell_index = -(1);
     if number_of_cells != context.number_of_vertices {
         // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+        let target_cell = unsafe {
+            context
+                .target_cell_node_pool
+                .get_node_unchecked_mut(current_node_index)
+        };
 
         select_target_cell(
             graph,
@@ -610,8 +637,9 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
                 context.number_of_vertices,
             );
         }
-        if let Some(canonical_procedure) =
-            context.user_canonical_procedure.filter(|_| context.get_canonical)
+        if let Some(canonical_procedure) = context
+            .user_canonical_procedure
+            .filter(|_| context.get_canonical)
         {
             (context.dispatch.update_canonical_graph).expect("non-null function pointer")(
                 graph,
@@ -656,7 +684,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
 
     same_orbit_count = 0;
     // SAFETY: current_node_index was just allocated/retrieved from the pool
-    let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+    let target_cell = unsafe {
+        context
+            .target_cell_node_pool
+            .get_node_unchecked_mut(current_node_index)
+    };
     target_vertex = target_cell.cell_data.next_set_bit(0);
     let first_target_vertex: Option<usize> = target_vertex;
     while let Some(target_vertex_value) = target_vertex {
@@ -716,7 +748,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
                 let words = context.words_per_vertex as usize;
                 let src_start = context.free_memory_pointer - words;
                 // SAFETY: current_node_index was just allocated/retrieved from the pool
-                let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+                let target_cell = unsafe {
+                    context
+                        .target_cell_node_pool
+                        .get_node_unchecked_mut(current_node_index)
+                };
                 simd_ops::intersect_inplace(
                     &mut target_cell.cell_data,
                     &context.workspace[src_start..src_start + words],
@@ -729,7 +765,11 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
             same_orbit_count += 1;
         }
         // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+        let target_cell = unsafe {
+            context
+                .target_cell_node_pool
+                .get_node_unchecked_mut(current_node_index)
+        };
         target_vertex = target_cell.cell_data.next_set_bit(target_vertex_value + 1);
     }
 
@@ -739,7 +779,8 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         same_orbit_count,
     );
 
-    if target_cell_size == same_orbit_count && context.uniform_partition_depth == (level + 1) as u32 {
+    if target_cell_size == same_orbit_count && context.uniform_partition_depth == (level + 1) as u32
+    {
         context.uniform_partition_depth -= 1;
     }
     if context.do_markers {
@@ -850,7 +891,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         &mut context.active,
         &mut hash_code,
         context.dispatch.refine,
-        if USE_INVARIANTS { context.invariant_procedure } else { None },
+        if USE_INVARIANTS {
+            context.invariant_procedure
+        } else {
+            None
+        },
         context.min_invariant_level,
         context.max_invariant_level,
         context.invariant_argument,
@@ -871,7 +916,9 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         }
     }
 
-    if context.first_path_match_level == level - 1 && path_code as u32 == context.first_path_codes[level as usize] as u32 {
+    if context.first_path_match_level == level - 1
+        && path_code as u32 == context.first_path_codes[level as usize] as u32
+    {
         context.first_path_match_level = level;
     }
 
@@ -893,11 +940,16 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
 
     target_cell_index = -(1);
     if number_of_cells < context.number_of_vertices
-        && (context.first_path_match_level == level || context.get_canonical && context.canonical_comparison >= 0)
+        && (context.first_path_match_level == level
+            || context.get_canonical && context.canonical_comparison >= 0)
     {
         if !context.get_canonical || context.canonical_comparison < 0 {
             // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+            let target_cell = unsafe {
+                context
+                    .target_cell_node_pool
+                    .get_node_unchecked_mut(current_node_index)
+            };
             select_target_cell(
                 graph,
                 labeling,
@@ -919,7 +971,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
             }
         } else {
             // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+            let target_cell = unsafe {
+                context
+                    .target_cell_node_pool
+                    .get_node_unchecked_mut(current_node_index)
+            };
             select_target_cell(
                 graph,
                 labeling,
@@ -977,7 +1033,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         let words = context.words_per_vertex as usize;
         let src_start = context.free_memory_pointer - words;
         // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+        let target_cell = unsafe {
+            context
+                .target_cell_node_pool
+                .get_node_unchecked_mut(current_node_index)
+        };
         simd_ops::intersect_inplace(
             &mut target_cell.cell_data,
             &context.workspace[src_start..src_start + words],
@@ -995,7 +1055,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     }
 
     // SAFETY: current_node_index was just allocated/retrieved from the pool
-    let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+    let target_cell = unsafe {
+        context
+            .target_cell_node_pool
+            .get_node_unchecked_mut(current_node_index)
+    };
     target_vertex = target_cell.cell_data.next_set_bit(0);
     let first_target_vertex: Option<usize> = target_vertex;
     while let Some(target_vertex_value) = target_vertex {
@@ -1032,7 +1096,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
             let words = context.words_per_vertex as usize;
             let src_start = context.free_memory_pointer - words;
             // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+            let target_cell = unsafe {
+                context
+                    .target_cell_node_pool
+                    .get_node_unchecked_mut(current_node_index)
+            };
             simd_ops::intersect_inplace(
                 &mut target_cell.cell_data,
                 &context.workspace[src_start..src_start + words],
@@ -1041,7 +1109,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         }
         if target_vertex == first_target_vertex {
             // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+            let target_cell = unsafe {
+                context
+                    .target_cell_node_pool
+                    .get_node_unchecked_mut(current_node_index)
+            };
             prune_by_generators(
                 &mut target_cell.cell_data,
                 &context.fixed_points,
@@ -1050,7 +1122,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
             );
             if context.use_schreier_sims {
                 // SAFETY: current_node_index was just allocated/retrieved from the pool
-                let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+                let target_cell = unsafe {
+                    context
+                        .target_cell_node_pool
+                        .get_node_unchecked_mut(current_node_index)
+                };
                 context
                     .schreiersims
                     .prune_set(&context.fixed_points, &mut target_cell.cell_data);
@@ -1058,7 +1134,11 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         }
         recover(partition, level, context);
         // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe { context.target_cell_node_pool.get_node_unchecked_mut(current_node_index) };
+        let target_cell = unsafe {
+            context
+                .target_cell_node_pool
+                .get_node_unchecked_mut(current_node_index)
+        };
         target_vertex = target_cell.cell_data.next_set_bit(target_vertex_value + 1);
     }
     (level - 1) as i32
@@ -1102,7 +1182,8 @@ fn firstterminal(
 
         vertex_index = 0;
         while vertex_index <= level {
-            context.canonical_path_codes[vertex_index as usize] = context.first_path_codes[vertex_index as usize];
+            context.canonical_path_codes[vertex_index as usize] =
+                context.first_path_codes[vertex_index as usize];
             vertex_index += 1;
         }
         context.canonical_path_codes[(level + 1) as usize] = 0o77777_u32 as i16;
@@ -1134,13 +1215,16 @@ fn processnode<O: AutomorphismObserver>(
     let mut matching_rows: u32 = 0;
 
     node_outcome = 0;
-    if context.first_path_match_level != level && (!context.get_canonical || context.canonical_comparison < 0) {
+    if context.first_path_match_level != level
+        && (!context.get_canonical || context.canonical_comparison < 0)
+    {
         node_outcome = 4;
     } else if number_of_cells == context.number_of_vertices {
         if context.first_path_match_level == level {
             vertex_index = 0;
             while vertex_index < context.number_of_vertices {
-                context.work_permutation[context.first_labeling[vertex_index as usize] as usize] = labeling[vertex_index as usize];
+                context.work_permutation[context.first_labeling[vertex_index as usize] as usize] =
+                    labeling[vertex_index as usize];
                 vertex_index += 1;
             }
             if context.gca_first_level >= context.first_nontrivial_level
@@ -1162,7 +1246,8 @@ fn processnode<O: AutomorphismObserver>(
                     if level < context.canonical_depth {
                         context.canonical_comparison = 1;
                     } else {
-                        (context.dispatch.update_canonical_graph).expect("non-null function pointer")(
+                        (context.dispatch.update_canonical_graph)
+                            .expect("non-null function pointer")(
                             graph,
                             canonical_graph,
                             &context.canonical_labeling,
@@ -1187,7 +1272,8 @@ fn processnode<O: AutomorphismObserver>(
                 if context.canonical_comparison == 0 {
                     vertex_index = 0;
                     while vertex_index < context.number_of_vertices {
-                        context.work_permutation[context.canonical_labeling[vertex_index as usize] as usize] =
+                        context.work_permutation
+                            [context.canonical_labeling[vertex_index as usize] as usize] =
                             labeling[vertex_index as usize];
                         vertex_index += 1;
                     }
@@ -1217,9 +1303,16 @@ fn processnode<O: AutomorphismObserver>(
                 let workspace_offset = context.free_memory_pointer;
                 let word_count = context.words_per_vertex as usize;
                 let vertex_count = context.number_of_vertices;
-                let (fixed_points_slice, min_cycle_representatives_slice) =
-                    context.workspace[workspace_offset..workspace_offset + 2 * word_count].split_at_mut(word_count);
-                fmperm_safe(&context.work_permutation[..vertex_count as usize], fixed_points_slice, min_cycle_representatives_slice, context.words_per_vertex, vertex_count);
+                let (fixed_points_slice, min_cycle_representatives_slice) = context.workspace
+                    [workspace_offset..workspace_offset + 2 * word_count]
+                    .split_at_mut(word_count);
+                fmperm_safe(
+                    &context.work_permutation[..vertex_count as usize],
+                    fixed_points_slice,
+                    min_cycle_representatives_slice,
+                    context.words_per_vertex,
+                    vertex_count,
+                );
             }
             context.free_memory_pointer += (2 * context.words_per_vertex) as usize;
             if context.write_automorphisms {
@@ -1232,7 +1325,8 @@ fn processnode<O: AutomorphismObserver>(
                 );
             }
             let orbits_slice = &mut orbits;
-            let workperm_slice = &mut context.work_permutation[..context.number_of_vertices as usize];
+            let workperm_slice =
+                &mut context.work_permutation[..context.number_of_vertices as usize];
             stats_ptr.number_of_orbits =
                 safe_orbjoin(orbits_slice, workperm_slice, context.number_of_vertices);
             stats_ptr.number_of_generators += 1;
@@ -1247,12 +1341,13 @@ fn processnode<O: AutomorphismObserver>(
                 );
             }
             if O::ENABLED {
-                observer.automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
+                observer
+                    .automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
             }
             if context.use_schreier_sims {
-                context
-                    .schreiersims
-                    .add_generator(&context.work_permutation[..context.number_of_vertices as usize]);
+                context.schreiersims.add_generator(
+                    &context.work_permutation[..context.number_of_vertices as usize],
+                );
             }
             // This automorphism reaches the first leaf. Backtracking relative
             // to the canonical leaf can skip branches and lose generators.
@@ -1266,14 +1361,22 @@ fn processnode<O: AutomorphismObserver>(
                 let workspace_offset = context.free_memory_pointer;
                 let word_count = context.words_per_vertex as usize;
                 let vertex_count = context.number_of_vertices;
-                let (fixed_points_slice, min_cycle_representatives_slice) =
-                    context.workspace[workspace_offset..workspace_offset + 2 * word_count].split_at_mut(word_count);
-                fmperm_safe(&context.work_permutation[..vertex_count as usize], fixed_points_slice, min_cycle_representatives_slice, context.words_per_vertex, vertex_count);
+                let (fixed_points_slice, min_cycle_representatives_slice) = context.workspace
+                    [workspace_offset..workspace_offset + 2 * word_count]
+                    .split_at_mut(word_count);
+                fmperm_safe(
+                    &context.work_permutation[..vertex_count as usize],
+                    fixed_points_slice,
+                    min_cycle_representatives_slice,
+                    context.words_per_vertex,
+                    vertex_count,
+                );
             }
             context.free_memory_pointer += (2 * context.words_per_vertex) as usize;
             let prior_orbit_count = stats_ptr.number_of_orbits as i32;
             let orbits_slice = &mut orbits;
-            let workperm_slice = &mut context.work_permutation[..context.number_of_vertices as usize];
+            let workperm_slice =
+                &mut context.work_permutation[..context.number_of_vertices as usize];
             stats_ptr.number_of_orbits =
                 safe_orbjoin(orbits_slice, workperm_slice, context.number_of_vertices);
             if stats_ptr.number_of_orbits as i32 == prior_orbit_count {
@@ -1303,12 +1406,13 @@ fn processnode<O: AutomorphismObserver>(
                 );
             }
             if O::ENABLED {
-                observer.automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
+                observer
+                    .automorphism(&context.work_permutation[..context.number_of_vertices as usize]);
             }
             if context.use_schreier_sims {
-                context
-                    .schreiersims
-                    .add_generator(&context.work_permutation[..context.number_of_vertices as usize]);
+                context.schreiersims.add_generator(
+                    &context.work_permutation[..context.number_of_vertices as usize],
+                );
             }
             if orbits[context.coset_vertex as usize] < context.coset_vertex {
                 return context.gca_first_level as i32;
@@ -1331,9 +1435,10 @@ fn processnode<O: AutomorphismObserver>(
             context.canonical_comparison = 0;
             context.canonical_path_codes[(level + 1) as usize] = 0o77777_u32 as i16;
             context.canonical_matching_rows = matching_rows;
-            if let Some(canonical_procedure) =
-            context.user_canonical_procedure.filter(|_| context.get_canonical)
-        {
+            if let Some(canonical_procedure) = context
+                .user_canonical_procedure
+                .filter(|_| context.get_canonical)
+            {
                 (context.dispatch.update_canonical_graph).expect("non-null function pointer")(
                     graph,
                     canonical_graph,
@@ -1388,7 +1493,8 @@ fn processnode<O: AutomorphismObserver>(
         short_prune_applicable = false;
     }
 
-    let candidate_level = if context.uniform_partition_depth as i32 > context.canonical_match_level {
+    let candidate_level = if context.uniform_partition_depth as i32 > context.canonical_match_level
+    {
         context.uniform_partition_depth as i32 - 1
     } else {
         context.canonical_match_level
@@ -1515,7 +1621,12 @@ fn write_permutation(
             let value_string = labeled_value.to_string();
             let value_string_len = value_string.len() as u32;
 
-            conditional_newline(value_string_len + 1, output, &mut current_length, linelength);
+            conditional_newline(
+                value_string_len + 1,
+                output,
+                &mut current_length,
+                linelength,
+            );
 
             let _ = output.write(b" ");
             let _ = output.write(value_string.as_bytes());
@@ -1600,22 +1711,51 @@ mod entry_tests {
 
     #[test]
     fn explicit_active_cells_use_words_not_vertices() {
-        let mut options = CanonautOptions { default_partition: false, ..Default::default() };
+        let mut options = CanonautOptions {
+            default_partition: false,
+            ..Default::default()
+        };
         let mut stats = Statistics::new();
         let mut orbits = [0; 4];
-        canonicalize::<false>(&[0; 4], &mut [0, 1, 2, 3], &mut [1, 1, 1, 0],
-            Some(&[1usize << (usize::BITS - 1)]), &mut orbits, &mut options, &mut stats,
-            &mut [], 1, 4, None, &mut GraphContext::new(4));
+        canonicalize::<false>(
+            &[0; 4],
+            &mut [0, 1, 2, 3],
+            &mut [1, 1, 1, 0],
+            Some(&[1usize << (usize::BITS - 1)]),
+            &mut orbits,
+            &mut options,
+            &mut stats,
+            &mut [],
+            1,
+            4,
+            None,
+            &mut GraphContext::new(4),
+        );
         assert_eq!(stats.group_size1, 24.0);
         assert_eq!(orbits, [0; 4]);
     }
 
     #[test]
     fn missing_canonical_output_is_reported_on_the_first_call() {
-        let mut options = CanonautOptions { get_canonical: true, ..Default::default() };
+        let mut options = CanonautOptions {
+            get_canonical: true,
+            ..Default::default()
+        };
         let mut stats = Statistics::new();
-        canonicalize::<false>(&[0], &mut [0], &mut [0], None, &mut [0],
-            &mut options, &mut stats, &mut [], 1, 1, None, &mut GraphContext::new(1));
+        canonicalize::<false>(
+            &[0],
+            &mut [0],
+            &mut [0],
+            None,
+            &mut [0],
+            &mut options,
+            &mut stats,
+            &mut [],
+            1,
+            1,
+            None,
+            &mut GraphContext::new(1),
+        );
         assert_eq!(stats.error_status_code, 3);
     }
 }

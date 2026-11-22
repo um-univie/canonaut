@@ -57,7 +57,11 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let family = args.get(1).expect("usage: memcheck <family> <n> [iters]");
-    let parameter: usize = args.get(2).expect("usage: memcheck <family> <n> [iters]").parse().unwrap();
+    let parameter: usize = args
+        .get(2)
+        .expect("usage: memcheck <family> <n> [iters]")
+        .parse()
+        .unwrap();
     let iterations: usize = args.get(3).map(|arg| arg.parse().unwrap()).unwrap_or(2000);
 
     // Each arm yields the graph and its vertex count; for the hard families the
