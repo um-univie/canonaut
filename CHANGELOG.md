@@ -49,6 +49,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
 
+### Changed
+
+- Depend on `rand` without default features: only the seeded `SmallRng`
+  behind `generators::generate_random_graph` is used, so `getrandom` and
+  `rand_chacha` are no longer pulled in. Generated graphs are unchanged.
+
 ### Deprecated
 
 - `CanonautManager::preallocate`, which does nothing, and the C stdio shims in
