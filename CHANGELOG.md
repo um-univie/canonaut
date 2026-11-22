@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keep per-order state derived from the parent's call (as surge does).
   Requests otherwise served partly through complements are generated directly
   when pruned. Checked against C geng's `-t`, `-f`, `-tf` and `-b` output sets.
+- `canonize_graph_with_generators` and `canonize_validated_with_generators`
+  on `CanonautManager`, and `canonize_graph_with_generators` on
+  `SparseCanonautManager`: pass each automorphism generator to an `FnMut`
+  closure, so callers can collect generators without global state. The
+  closure sees the same permutations as `with_automorphism_callback`; calls
+  without a closure compile to the same search as before.
 - `group` module: `PermutationGroup` builds a stabilizer chain from
   generators (deterministic Schreier–Sims) and reports the exact order,
   membership, and every element without storing them; it stands in for

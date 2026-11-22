@@ -227,6 +227,19 @@ let mut manager = CanonautManager::new(4)
     .with_automorphism_callback(on_automorphism);
 ```
 
+To collect generators into local state, pass a closure instead. It receives
+the same permutations, in the same order:
+
+```rust
+let mut generators: Vec<Vec<u32>> = Vec::new();
+manager.canonize_graph_with_generators(&g, |perm| generators.push(perm.to_vec()));
+```
+
+`canonize_validated_with_generators` and
+`SparseCanonautManager::canonize_graph_with_generators` take optional colors.
+For the whole group, `automorphism_group_of_graph` returns a
+`PermutationGroup` with its exact order and elements.
+
 ## Sparse graphs
 
 `SparseCanonautManager` uses the native Rust port of nauty 2.8.9's sparse

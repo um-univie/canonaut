@@ -3,7 +3,7 @@
 use crate::{
     consts::ALGORITHM_INFINITY,
     refine::GraphContext,
-    search::canonicalize,
+    search::{AutomorphismObserver, canonicalize_observed},
     sparse::{DISPATCH_SPARSE, adjacencies, neighbors},
     structs::{SparseGraph, Statistics, manager::CanonautOptions},
     utilities::words_needed,
@@ -140,6 +140,32 @@ impl SparseCanonautManager {
         self.run(graph, Some(colors));
     }
 
+    /// Like [`canonize_graph`](Self::canonize_graph) or, with `colors`,
+    /// [`canonize_graph_with_colors`](Self::canonize_graph_with_colors), and
+    /// passes every automorphism generator to `on_generator` as it is found.
+    ///
+    /// The closure may capture and mutate state, unlike the function pointer
+    /// given to [`with_automorphism_callback`](Self::with_automorphism_callback),
+    /// which is also still called. The slice has the graph order as its length,
+    /// maps vertex `v` to `permutation[v]`, and is only valid during the call.
+    ///
+    /// ```
+    /// use canonaut::structs::{SparseCanonautManager, SparseGraph};
+    /// let cycle = SparseGraph::from_edges(5, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]);
+    /// let mut generators = Vec::new();
+    /// SparseCanonautManager::new(5)
+    ///     .canonize_graph_with_generators(&cycle, None, |p| generators.push(p.to_vec()));
+    /// assert!(!generators.is_empty());
+    /// ```
+    pub fn canonize_graph_with_generators(
+        &mut self,
+        graph: &SparseGraph,
+        colors: Option<&[u32]>,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        self.run_observed(graph, colors, &mut on_generator);
+    }
+
     fn pack(&mut self, graph: &SparseGraph) -> bool {
         let n = graph.number_of_vertices as usize;
         assert!(
@@ -233,6 +259,15 @@ impl SparseCanonautManager {
     }
 
     fn run(&mut self, graph: &SparseGraph, colors: Option<&[u32]>) {
+        self.run_observed(graph, colors, &mut ());
+    }
+
+    fn run_observed<O: AutomorphismObserver>(
+        &mut self,
+        graph: &SparseGraph,
+        colors: Option<&[u32]>,
+        observer: &mut O,
+    ) {
         let n = graph.number_of_vertices as usize;
         if let Some(colors) = colors {
             assert_eq!(colors.len(), n, "colors.len() must equal the vertex count");
@@ -274,7 +309,7 @@ impl SparseCanonautManager {
         } else {
             None
         };
-        canonicalize::<true>(
+        canonicalize_observed::<true, O>(
             &self.input,
             &mut self.labeling,
             &mut self.partition,
@@ -287,6 +322,7 @@ impl SparseCanonautManager {
             n as u32,
             canonical,
             &mut self.context,
+            observer,
         );
         if self.options.get_canonical && self.statistics.error_status_code == 0 {
             let output = &mut self.canonical_graph;

@@ -778,6 +778,53 @@ impl CanonautManager {
         );
     }
 
+    /// Like [`canonize_graph`](Self::canonize_graph), and passes every
+    /// automorphism generator to `on_generator` as it is found.
+    ///
+    /// The closure may capture and mutate state, unlike the function pointer
+    /// given to [`with_automorphism_callback`](Self::with_automorphism_callback),
+    /// which is also still called. The slice has the graph order as its length,
+    /// maps vertex `v` to `permutation[v]`, and is only valid during the call.
+    /// For the whole group rather than its generators, see
+    /// [`automorphism_group_of_graph`](Self::automorphism_group_of_graph).
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut path = DenseGraph::new(3);
+    /// path.add_edge(0, 1);
+    /// path.add_edge(1, 2);
+    /// let mut generators = Vec::new();
+    /// CanonautManager::new(3)
+    ///     .canonize_graph_with_generators(&path, |p| generators.push(p.to_vec()));
+    /// assert_eq!(generators, vec![vec![2, 1, 0]]);
+    /// ```
+    pub fn canonize_graph_with_generators(
+        &mut self,
+        graph: &DenseGraph,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
+        self.options.digraph = graph.is_directed() || graph.has_loops();
+        self.run_observed(&validated, graph.colors(), &mut on_generator);
+    }
+
+    /// Like [`canonize_validated`](Self::canonize_validated) or, with
+    /// `colors`, [`canonize_validated_with_colors`](Self::canonize_validated_with_colors),
+    /// and passes every automorphism generator to `on_generator`, as in
+    /// [`canonize_graph_with_generators`](Self::canonize_graph_with_generators).
+    pub fn canonize_validated_with_generators(
+        &mut self,
+        graph: &ValidatedGraph<'_>,
+        colors: Option<&[u32]>,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        self.run_observed(graph, colors, &mut on_generator);
+    }
+
     /// The full automorphism group of `graph`, optionally restricted to
     /// automorphisms preserving the vertex colouring `colors` (as in
     /// [`canonize_with_colors`](Self::canonize_with_colors)).
