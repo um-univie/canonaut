@@ -27,6 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ValidatedGraph::try_new` and `GraphError`: validate raw adjacency without
   panicking. `ValidatedGraph::new` and the `canonize` entry points panic with
   the same messages as before.
+- `CanonautManager::canonical_key` and `is_isomorphic`: a hashable
+  `CanonicalKey` combining canonical adjacency, canonical colours and
+  directedness, and an isomorphism test with early rejection on order, edge
+  count and colour multiset.
 - `group` module: `PermutationGroup` builds a stabilizer chain from
   generators (deterministic Schreier–Sims) and reports the exact order,
   membership, and every element without storing them; it stands in for

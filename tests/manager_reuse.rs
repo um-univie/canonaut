@@ -366,3 +366,77 @@ fn prepared_buffers_and_public_output_mutation_preserve_reuse() {
 fn dense_graph_rejects_arcs_into_padding_bits() {
     canonaut::structs::DenseGraph::new_directed(3).add_arc(0, 3);
 }
+
+#[test]
+fn canonical_keys_identify_isomorphism_classes() {
+    use canonaut::generators::generate_random_graph;
+    use canonaut::structs::{CanonicalKey, DenseGraph};
+    use std::collections::HashSet;
+
+    let n = 70;
+    let words = canonaut::utilities::words_needed(n);
+    let bits = usize::BITS as usize;
+    let to_graph = |adjacency: &[usize], permutation: &[usize]| {
+        let mut graph = DenseGraph::new(n);
+        for v in 0..n {
+            for w in v + 1..n {
+                if adjacency[v * words + w / bits] >> (bits - 1 - w % bits) & 1 == 1 {
+                    graph.add_edge(permutation[v], permutation[w]);
+                }
+            }
+        }
+        graph
+    };
+    let identity: Vec<usize> = (0..n).collect();
+    let shuffled: Vec<usize> = (0..n).map(|v| (v * 17 + 5) % n).collect();
+    let mut manager = CanonautManager::new(n);
+    let mut keys: HashSet<CanonicalKey> = HashSet::new();
+    for seed in 0..6 {
+        let adjacency = generate_random_graph(n, 0.2, seed);
+        let original = to_graph(&adjacency, &identity);
+        let mut relabeled = to_graph(&adjacency, &shuffled);
+        assert!(manager.is_isomorphic(&original, &relabeled));
+        let key = manager.canonical_key(&original);
+        assert_eq!(key, manager.canonical_key(&relabeled));
+        assert_eq!(key.number_of_vertices(), n);
+        assert!(!key.is_directed());
+        keys.insert(key);
+
+        // Colours move with the relabeling; a colouring that does not is
+        // rejected unless it happens to be an automorphism image.
+        let colors: Vec<u32> = (0..n as u32).map(|v| v % 3).collect();
+        let mut original_colored = original.clone();
+        original_colored.set_colors(colors.clone());
+        let mut moved = vec![0; n];
+        for v in 0..n {
+            moved[shuffled[v]] = colors[v];
+        }
+        relabeled.set_colors(moved);
+        assert!(manager.is_isomorphic(&original_colored, &relabeled));
+        relabeled.set_colors(colors);
+        assert!(!manager.is_isomorphic(&original_colored, &relabeled));
+        assert_eq!(
+            manager.is_isomorphic(&original_colored, &relabeled),
+            manager.canonical_key(&original_colored) == manager.canonical_key(&relabeled)
+        );
+    }
+    assert_eq!(keys.len(), 6, "random graphs fall in distinct classes");
+
+    // Uncoloured equals all-zero colouring; directedness is part of the key.
+    let mut path = DenseGraph::new(3);
+    path.add_edge(0, 1);
+    path.add_edge(1, 2);
+    let mut zero = path.clone();
+    zero.set_colors(vec![0, 0, 0]);
+    assert_eq!(manager.canonical_key(&path), manager.canonical_key(&zero));
+    let mut arcs = DenseGraph::new_directed(3);
+    for (v, w) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
+        arcs.add_arc(v, w);
+    }
+    assert!(!manager.is_isomorphic(&path, &arcs));
+    assert_ne!(manager.canonical_key(&path), manager.canonical_key(&arcs));
+
+    // The key does not depend on whether canonization was enabled.
+    let mut enabled = CanonautManager::new(3).with_canonization();
+    assert_eq!(enabled.canonical_key(&path), manager.canonical_key(&path));
+}

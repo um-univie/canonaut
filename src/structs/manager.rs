@@ -958,6 +958,138 @@ impl CanonautManager {
     }
 }
 
+/// An isomorphism-class key for a [`DenseGraph`]: two graphs have equal keys
+/// exactly when they are isomorphic, as directed or undirected graphs and
+/// respecting vertex colours.
+///
+/// The key holds the order, the directedness the search used, the canonical
+/// adjacency matrix and the colour of each vertex in canonical order. Colour
+/// values are fixed labels: an uncoloured graph has the same key as the same
+/// graph with every vertex coloured `0`. Keys implement [`Hash`] and [`Ord`],
+/// so they can index maps and sets of isomorphism classes. Like canonical
+/// forms, keys are stable across releases only as far as the dense canonical
+/// form is, and are not comparable with sparse canonical forms.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanonicalKey {
+    number_of_vertices: usize,
+    directed: bool,
+    colors: Vec<u32>,
+    adjacency: Vec<usize>,
+}
+
+impl CanonicalKey {
+    /// The number of vertices.
+    pub fn number_of_vertices(&self) -> usize {
+        self.number_of_vertices
+    }
+
+    /// Whether the graph was canonized as a digraph (directed, or with loops).
+    pub fn is_directed(&self) -> bool {
+        self.directed
+    }
+
+    /// Canonical adjacency, in the layout of [`CanonautManager::canonical_graph`].
+    pub fn adjacency(&self) -> &[usize] {
+        &self.adjacency
+    }
+
+    /// The colour of the vertex at each canonical position.
+    pub fn colors(&self) -> &[u32] {
+        &self.colors
+    }
+}
+
+impl CanonautManager {
+    /// The [`CanonicalKey`] of `graph`, using its attached colouring and
+    /// directedness as [`canonize_graph`](Self::canonize_graph) does.
+    ///
+    /// The canonical graph is computed for this call even if
+    /// [`with_canonization`](Self::with_canonization) was not set, and the
+    /// manager's other outputs are updated as by `canonize_graph`.
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut a = DenseGraph::new(3);
+    /// a.add_edge(0, 1);
+    /// a.add_edge(1, 2);
+    /// let mut b = DenseGraph::new(3);
+    /// b.add_edge(2, 0);
+    /// b.add_edge(0, 1);
+    /// let mut manager = CanonautManager::new(3);
+    /// assert_eq!(manager.canonical_key(&a), manager.canonical_key(&b));
+    /// b.set_colors(vec![1, 0, 0]); // colour the middle vertex of b
+    /// a.set_colors(vec![0, 0, 1]); // colour an end vertex of a
+    /// assert_ne!(manager.canonical_key(&a), manager.canonical_key(&b));
+    /// ```
+    pub fn canonical_key(&mut self, graph: &DenseGraph) -> CanonicalKey {
+        let get_canonical = std::mem::replace(&mut self.options.get_canonical, true);
+        self.canonize_graph(graph);
+        self.options.get_canonical = get_canonical;
+        let n = graph.number_of_vertices();
+        let colors = match graph.colors() {
+            Some(colors) => self.labeling[..n]
+                .iter()
+                .map(|&vertex| colors[vertex as usize])
+                .collect(),
+            None => vec![0; n],
+        };
+        CanonicalKey {
+            number_of_vertices: n,
+            directed: self.options.digraph,
+            colors,
+            adjacency: self.canonical_graph[..n * words_needed(n)].to_vec(),
+        }
+    }
+
+    /// Whether `first` and `second` are isomorphic, respecting directedness
+    /// and attached vertex colours. Equivalent to comparing their
+    /// [`canonical_key`](Self::canonical_key)s, but returns early when the
+    /// orders, edge counts or colour multisets differ.
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut square = DenseGraph::new(4);
+    /// let mut star = DenseGraph::new(4);
+    /// for v in 0..4 {
+    ///     square.add_edge(v, (v + 1) % 4);
+    /// }
+    /// for v in 1..4 {
+    ///     star.add_edge(0, v);
+    /// }
+    /// let mut manager = CanonautManager::new(4);
+    /// assert!(manager.is_isomorphic(&square, &square.clone()));
+    /// assert!(!manager.is_isomorphic(&square, &star));
+    /// ```
+    pub fn is_isomorphic(&mut self, first: &DenseGraph, second: &DenseGraph) -> bool {
+        let n = first.number_of_vertices();
+        if n != second.number_of_vertices()
+            || (first.is_directed() || first.has_loops())
+                != (second.is_directed() || second.has_loops())
+        {
+            return false;
+        }
+        let edges = |graph: &DenseGraph| -> u64 {
+            graph
+                .adjacency
+                .iter()
+                .map(|word| u64::from(word.count_ones()))
+                .sum()
+        };
+        if edges(first) != edges(second) {
+            return false;
+        }
+        let sorted_colors = |graph: &DenseGraph| {
+            let mut colors = graph.colors().map_or_else(|| vec![0; n], <[u32]>::to_vec);
+            colors.sort_unstable();
+            colors
+        };
+        if sorted_colors(first) != sorted_colors(second) {
+            return false;
+        }
+        self.canonical_key(first) == self.canonical_key(second)
+    }
+}
+
 #[cfg(test)]
 mod first_path_group_tests {
     use super::*;

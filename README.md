@@ -155,20 +155,20 @@ for g in graph_database.iter() {
 
 ### Isomorphism testing
 
-Two graphs are isomorphic iff their canonical forms coincide:
+Two graphs are isomorphic iff their canonical forms coincide. `is_isomorphic`
+compares them, respecting directedness and attached colors, and
+`canonical_key` returns a hashable key for indexing isomorphism classes:
 
 ```rust
-let canon_g = {
-    let mut mgr = CanonautManager::new(n).with_canonization();
-    mgr.canonize_graph(&g);
-    mgr.canonical_graph.clone()
-};
-let canon_h = {
-    let mut mgr = CanonautManager::new(n).with_canonization();
-    mgr.canonize_graph(&h);
-    mgr.canonical_graph.clone()
-};
-assert_eq!(canon_g, canon_h); // isomorphic iff equal
+use std::collections::HashSet;
+
+let mut manager = CanonautManager::new(n);
+assert!(manager.is_isomorphic(&g, &h));
+
+let mut classes = HashSet::new();
+for graph in graph_database.iter() {
+    classes.insert(manager.canonical_key(graph)); // adjacency + canonical colors
+}
 ```
 
 ### Vertex-colored (partitioned) canonicalization
@@ -194,9 +194,10 @@ manager.canonize_graph(&path_p4);
 // colored: 4 orbits, |Aut| = 1 (picked up automatically)
 ```
 
-For colored isomorphism testing, compare both canonical adjacency and the
-canonical color sequence `colors[manager.labeling()[i] as usize]`. Adjacency alone
-does not encode coloring.
+For colored isomorphism testing, `canonical_key` and `is_isomorphic` compare
+both canonical adjacency and the canonical color sequence
+`colors[manager.labeling()[i] as usize]`. Adjacency alone does not encode
+coloring.
 
 ### Directed graphs
 
@@ -336,6 +337,7 @@ per call. Search kernels do not perform additional validation.
 | `SparseCanonautManager` | `canonaut::structs` | Sparse canonicalization and automorphism groups |
 | `ValidatedGraph` | `canonaut::structs` | Immutable raw adjacency view; validates once for repeated searches |
 | `GraphError` | `canonaut::structs` | Why `ValidatedGraph::try_new` rejected raw adjacency |
+| `CanonicalKey` | `canonaut::structs` | Hashable isomorphism-class key: canonical adjacency and colors |
 | `Statistics` | `canonaut::structs` | Output: group size, orbit count, search tree stats |
 | `add_one_edge` | `canonaut::structs` | Add undirected edge to a raw flat adjacency bitmatrix |
 | `add_one_arc` | `canonaut::structs` | Add directed edge (arc) to a raw flat adjacency bitmatrix |
