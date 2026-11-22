@@ -81,8 +81,9 @@ Degree bounds are tightened automatically before sizing tables. Connected
 requests with `n - 1` edges use a specialized tree-generation path.
 Restricted classes are checked as each vertex is added, rather than while
 enumerating candidate neighbourhoods as C geng does; at order 12 they take
-about 4-6 times as long as C. Sparse6, other built-in classes, res/mod
-splitting, and Python bindings for generation are not implemented. Output order is not guaranteed to match C.
+about 4-6 times as long as C. Sparse6, other built-in classes and res/mod
+splitting are not implemented. Python exposes generation as `canonaut.enumerate_graphs`.
+Output order is not guaranteed to match C.
 See [the validation notes](repro/geng_review.md) for reference comparisons and
 regression checks.
 

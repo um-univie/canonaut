@@ -37,6 +37,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   count and colour multiset.
 - `graph6::Graph6Reader`: stream graphs from any `BufRead`, one reusable line
   buffer, with line numbers on invalid records (`Graph6ReadError`).
+- Python: `canonaut.enumerate_graphs` (a streaming iterator generating on a background
+  thread without the GIL), `count_graphs`, exact `automorphism_group_order`,
+  `from_graph6` and `to_graph6`, plus type stubs (`py.typed`).
 - `group` module: `PermutationGroup` builds a stabilizer chain from
   generators (deterministic Schreier–Sims) and reports the exact order,
   membership, and every element without storing them; it stands in for

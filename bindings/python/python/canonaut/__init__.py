@@ -3,7 +3,9 @@ canonaut — ergonomic Python bindings for canonaut (a safe Rust port of nauty).
 
 High-level API (this module): works with arbitrary hashable node labels
 (ints, strings, tuples, ...), dict-based vertex colors, and duck-types
-networkx-like graph objects. See `canonize()` and `are_isomorphic()`.
+networkx-like graph objects. See `canonize()`, `are_isomorphic()` and
+`automorphism_group_order()`. `geng()` generates nonisomorphic graphs, and
+`from_graph6()`/`to_graph6()` read and write graph6.
 
 Low-level API (`canonaut.raw`): the compiled extension's raw functions,
 operating on 0..n-1 integer vertex indices only. Use these if you already
@@ -13,7 +15,17 @@ have integer-labeled graphs and want to skip the node-translation overhead.
 from . import _canonaut as raw
 from ._canonaut import CanonResult as _RawCanonResult
 
-__all__ = ["canonize", "are_isomorphic", "CanonResult", "raw"]
+__all__ = [
+    "canonize",
+    "are_isomorphic",
+    "automorphism_group_order",
+    "enumerate_graphs",
+    "count_graphs",
+    "from_graph6",
+    "to_graph6",
+    "CanonResult",
+    "raw",
+]
 
 _UNCOLORED = object()
 
@@ -97,6 +109,23 @@ def _resolve_colors(colors, node_list):
     palette = sorted(set(tokens.values()))
     ids = {token: index for index, token in enumerate(palette)}
     return [ids[tokens[value]] for value in raw_values], palette
+
+
+def _prepare(edges, nodes, colors, directed):
+    """Resolve a graph and colouring to integer vertices for the raw API."""
+    like = _graph_like(edges)
+    if like is not None:
+        edges, inferred_nodes, inferred_directed = like
+        if nodes is None:
+            nodes = inferred_nodes
+        if inferred_directed is not None:
+            directed = inferred_directed
+    edges = list(edges)
+    node_list = _resolve_nodes(edges, nodes)
+    index_of = {node: i for i, node in enumerate(node_list)}
+    edge_idx = [(index_of[u], index_of[v]) for u, v in edges]
+    color_idx, color_palette = _resolve_colors(colors, node_list)
+    return node_list, edge_idx, color_idx, color_palette, directed
 
 
 class CanonResult:
@@ -217,22 +246,10 @@ def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False
     >>> r2.num_orbits
     4
     """
-    like = _graph_like(edges)
-    if like is not None:
-        edges, inferred_nodes, inferred_directed = like
-        if nodes is None:
-            nodes = inferred_nodes
-        if inferred_directed is not None:
-            directed = inferred_directed
-
-    edges = list(edges)
-    node_list = _resolve_nodes(edges, nodes)
-    index_of = {node: i for i, node in enumerate(node_list)}
+    node_list, edge_idx, color_idx, color_palette, directed = _prepare(
+        edges, nodes, colors, directed
+    )
     n = len(node_list)
-
-    edge_idx = [(index_of[u], index_of[v]) for u, v in edges]
-    color_idx, color_palette = _resolve_colors(colors, node_list)
-
     raw_result = raw.canonize(
         n, edge_idx, directed=directed, generators=generators, colors=color_idx
     )
@@ -293,3 +310,164 @@ def are_isomorphic(edges1, edges2, *, nodes1=None, nodes2=None, directed=False):
     return raw.are_isomorphic(
         len(node_list1), edge_idx1, len(node_list2), edge_idx2, directed=directed1
     )
+
+
+def automorphism_group_order(edges, *, nodes=None, colors=None, directed=False):
+    """
+    Exact order of the automorphism group, as a Python ``int``.
+
+    Takes the same graph, ``nodes``, ``colors`` and ``directed`` arguments as
+    `canonize`; with colors, only colour-preserving automorphisms count.
+    Returns ``None`` if the order exceeds ``2**128 - 1``; `canonize` still
+    reports the estimate ``group_size1 * 10**group_size2``.
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> canonaut.automorphism_group_order([(0, 1), (1, 2), (2, 3), (3, 0)])
+    8
+    """
+    node_list, edge_idx, color_idx, _, directed = _prepare(edges, nodes, colors, directed)
+    return raw.automorphism_group_order(
+        len(node_list), edge_idx, directed=directed, colors=color_idx
+    )
+
+
+def enumerate_graphs(
+    n,
+    *,
+    connected=False,
+    min_edges=0,
+    max_edges=None,
+    min_degree=0,
+    max_degree=None,
+    triangle_free=False,
+    square_free=False,
+    bipartite=False,
+    canonical=False,
+    graph6=False,
+):
+    """
+    Iterate over one graph from each isomorphism class on ``n`` vertices
+    (nauty's ``geng``). All bounds are inclusive.
+
+    Each graph is a list of edges ``(u, v)`` with ``0 <= u < v < n``, or graph6
+    bytes without a newline if ``graph6=True``. Generation runs ahead on a
+    background thread without holding the GIL; stop early by breaking out of
+    the loop. ``n`` is limited to the machine word size (64).
+
+    Parameters
+    ----------
+    connected : bool
+    min_edges, max_edges : int, optional
+    min_degree, max_degree : int, optional
+    triangle_free, square_free, bipartite : bool
+        Restrict to graphs without triangles, without 4-cycles, or bipartite
+        graphs (C geng's ``-t``, ``-f``, ``-b``).
+    canonical : bool
+        Canonically label each graph.
+    graph6 : bool
+        Yield graph6 bytes instead of edge lists.
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> sum(1 for _ in canonaut.enumerate_graphs(5, connected=True))
+    21
+    >>> next(iter(canonaut.enumerate_graphs(4, graph6=True)))
+    b'C?'
+    """
+    return raw.enumerate_graphs(
+        n,
+        connected=connected,
+        min_edges=min_edges,
+        max_edges=max_edges,
+        min_degree=min_degree,
+        max_degree=max_degree,
+        triangle_free=triangle_free,
+        square_free=square_free,
+        bipartite=bipartite,
+        canonical=canonical,
+        graph6=graph6,
+    )
+
+
+def count_graphs(
+    n,
+    *,
+    connected=False,
+    min_edges=0,
+    max_edges=None,
+    min_degree=0,
+    max_degree=None,
+    triangle_free=False,
+    square_free=False,
+    bipartite=False,
+):
+    """
+    Count `geng`'s graphs without creating them in Python.
+
+    Returns
+    -------
+    tuple[int, list[int]]
+        The total, and the number of graphs with each edge count
+        ``0..n*(n-1)/2``.
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> canonaut.count_graphs(4)[0]
+    11
+    """
+    return raw.count_graphs(
+        n,
+        connected=connected,
+        min_edges=min_edges,
+        max_edges=max_edges,
+        min_degree=min_degree,
+        max_degree=max_degree,
+        triangle_free=triangle_free,
+        square_free=square_free,
+        bipartite=bipartite,
+    )
+
+
+def from_graph6(data):
+    """
+    Parse graph6 records, one per line, from ``bytes`` or ``str``.
+
+    Returns
+    -------
+    list[tuple[int, list[tuple[int, int]]]]
+        ``(n, edges)`` for each graph. Raises ``ValueError`` with the line
+        number of the first invalid record.
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> canonaut.from_graph6("Bw\\n")
+    [(3, [(0, 1), (0, 2), (1, 2)])]
+    """
+    if isinstance(data, str):
+        data = data.encode("ascii")
+    return raw.parse_graph6_lines(data)
+
+
+def to_graph6(edges, *, nodes=None):
+    """
+    Encode a simple undirected graph as one graph6 record, with newline.
+
+    Nodes are numbered in the order used by `canonize` (``nodes`` first,
+    then first appearance in ``edges``). Loops and directed graph objects are
+    rejected.
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> canonaut.to_graph6([("a", "b"), ("b", "c"), ("c", "a")])
+    b'Bw\\n'
+    """
+    node_list, edge_idx, _, _, directed = _prepare(edges, nodes, None, False)
+    if directed:
+        raise ValueError("graph6 encodes undirected graphs only")
+    return raw.to_graph6(len(node_list), edge_idx)
