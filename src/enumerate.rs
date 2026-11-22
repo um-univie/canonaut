@@ -18,10 +18,11 @@
 //!
 //! Orders are limited to one machine word (32 or 64 vertices). Subset tables
 //! can grow exponentially; construction checks a configurable memory budget
-//! before allocating them. Output order is not an API guarantee. Sparse6,
-//! built-in restricted graph classes, and C geng's res/mod splitting are not
-//! supported; [`GraphEnumerator::generate_pruned`] provides C geng's `PRUNE` and
-//! `PREPRUNE` hooks for imposing such restrictions.
+//! before allocating them. Output order is not an API guarantee.
+//! Triangle-free, 4-cycle-free and bipartite graphs (C geng's `-t`, `-f`,
+//! `-b`) are built in; [`GraphEnumerator::generate_pruned`] provides C geng's `PRUNE` and
+//! `PREPRUNE` hooks for other hereditary restrictions. Sparse6 and C geng's
+//! res/mod splitting are not supported.
 
 use crate::{
     refine::GraphContext,
@@ -163,6 +164,96 @@ impl<P: EnumeratePrune + ?Sized> EnumeratePrune for &mut P {
     }
 }
 
+/// The restricted classes in [`EnumerateOptions`], as a `PREPRUNE` hook. Each class
+/// is hereditary, so testing only the structures through the vertex just
+/// added rejects exactly the graphs outside the class.
+#[derive(Clone, Copy, Debug)]
+struct ClassFilter {
+    triangle_free: bool,
+    square_free: bool,
+    bipartite: bool,
+}
+impl ClassFilter {
+    fn of(options: &EnumerateOptions) -> Option<Self> {
+        (options.triangle_free || options.square_free || options.bipartite).then_some(Self {
+            triangle_free: options.triangle_free,
+            square_free: options.square_free,
+            bipartite: options.bipartite,
+        })
+    }
+}
+impl EnumeratePrune for ClassFilter {
+    #[inline]
+    fn preprune(&mut self, graph: EnumeratedGraph<'_>, _target_order: usize) -> bool {
+        let rows = graph.adjacency();
+        let last = rows.len() - 1;
+        let neighbors = rows[last];
+        if self.triangle_free {
+            let mut rest = neighbors;
+            while rest != 0 {
+                let v = rest.leading_zeros() as usize;
+                if rows[v] & neighbors != 0 {
+                    return true;
+                }
+                rest &= !bit(v);
+            }
+        }
+        // Every 4-cycle through the new vertex x is x-a-v-b-x for some v
+        // sharing the two neighbours a, b with x.
+        if self.square_free
+            && rows[..last]
+                .iter()
+                .any(|row| (row & neighbors).count_ones() >= 2)
+        {
+            return true;
+        }
+        self.bipartite && !is_bipartite(rows)
+    }
+}
+/// Two-colours each component breadth first, one bit-parallel layer at a time.
+fn is_bipartite(rows: &[usize]) -> bool {
+    let mut unseen = usize::MAX << (MAX_ORDER - rows.len());
+    while unseen != 0 {
+        let start = bit(unseen.leading_zeros() as usize);
+        unseen &= !start;
+        let mut sides = [start, 0];
+        let mut frontier = start;
+        let mut side = 0;
+        while frontier != 0 {
+            let mut reached = 0;
+            let mut rest = frontier;
+            while rest != 0 {
+                let v = rest.leading_zeros() as usize;
+                reached |= rows[v];
+                rest &= !bit(v);
+            }
+            if reached & sides[side] != 0 {
+                return false;
+            }
+            side ^= 1;
+            frontier = reached & unseen;
+            unseen &= !frontier;
+            sides[side] |= frontier;
+        }
+    }
+    true
+}
+/// Applies the built-in class filter before the caller's hooks.
+struct WithClasses<P> {
+    classes: ClassFilter,
+    pruner: P,
+}
+impl<P: EnumeratePrune> EnumeratePrune for WithClasses<P> {
+    #[inline]
+    fn preprune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
+        self.classes.preprune(graph, target_order) || self.pruner.preprune(graph, target_order)
+    }
+    #[inline]
+    fn prune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
+        self.pruner.prune(graph, target_order)
+    }
+}
+
 /// Bounds are inclusive. Impossible bounds generate no graphs.
 ///
 /// Construct with [`EnumerateOptions::new`] and set fields; new options may be
@@ -178,6 +269,12 @@ pub struct EnumerateOptions {
     pub connected: bool,
     /// Canonically label each output using the uncoloured dense algorithm.
     pub canonical: bool,
+    /// Only graphs without triangles (C geng `-t`).
+    pub triangle_free: bool,
+    /// Only graphs without 4-cycles (C geng `-f`).
+    pub square_free: bool,
+    /// Only bipartite graphs (C geng `-b`).
+    pub bipartite: bool,
     /// Maximum total bytes of subset, subset-orbit, and lookup table storage.
     /// Other working storage is O(order²). Defaults to 256 MiB.
     pub table_memory_limit: usize,
@@ -193,6 +290,9 @@ impl EnumerateOptions {
             max_degree: None,
             connected: false,
             canonical: false,
+            triangle_free: false,
+            square_free: false,
+            bipartite: false,
             table_memory_limit: 256 * 1024 * 1024,
         }
     }
@@ -1394,7 +1494,10 @@ pub struct GraphEnumerator {
 }
 impl GraphEnumerator {
     pub fn new(options: EnumerateOptions) -> Result<Self, EnumerateError> {
-        Self::build(options, true)
+        // Complements of a restricted class are not in it, so restricted
+        // requests are generated directly.
+        let use_complements = ClassFilter::of(&options).is_none();
+        Self::build(options, use_complements)
     }
     fn build(options: EnumerateOptions, use_complements: bool) -> Result<Self, EnumerateError> {
         let n = options.order;
@@ -1571,7 +1674,10 @@ impl GraphEnumerator {
         &mut self,
         visitor: impl FnMut(EnumeratedGraph<'_>) -> ControlFlow<()>,
     ) -> Result<EnumerationStats, EnumerateError> {
-        self.run(visitor, ())
+        match ClassFilter::of(&self.options) {
+            None => self.run(visitor, ()),
+            Some(classes) => self.run(visitor, classes),
+        }
     }
     /// Like [`generate`](Self::generate), with C geng's `PREPRUNE` and `PRUNE`
     /// hooks; see [`EnumeratePrune`]. Counts include only graphs that pass both.
@@ -1585,6 +1691,10 @@ impl GraphEnumerator {
         pruner: impl EnumeratePrune,
         visitor: impl FnMut(EnumeratedGraph<'_>) -> ControlFlow<()>,
     ) -> Result<EnumerationStats, EnumerateError> {
+        if let Some(classes) = ClassFilter::of(&self.options) {
+            // Never uses complements: see `new`.
+            return self.run(visitor, WithClasses { classes, pruner });
+        }
         if !self.uses_complements {
             return self.run(visitor, pruner);
         }

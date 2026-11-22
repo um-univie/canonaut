@@ -6,9 +6,12 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "Usage: canonaut-enum [-cghlqu] [-d#] [-D#] n [mine:maxe] [file]
+const HELP: &str = "Usage: canonaut-enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [file]
 Generate one representative of each simple undirected graph isomorphism class.
   -c       connected graphs only
+  -t       triangle-free graphs only
+  -f       4-cycle-free graphs only
+  -b       bipartite graphs only
   -d#      minimum degree (inclusive)
   -D#      maximum degree (inclusive)
   -g       graph6 output (default)
@@ -22,7 +25,8 @@ An edge argument E means exactly E edges; MIN:MAX is inclusive. MIN: and
 MIN:0 (when MIN > 0) have no upper bound. Output defaults to stdout;
 use '-' as the file for stdout.
 Orders: 1 through the machine word size. Large subset tables are rejected
-before allocation. Sparse6, restricted classes, and res/mod are unsupported.
+before allocation. Sparse6, other restricted classes, and res/mod are
+unsupported.
 ";
 
 struct Args {
@@ -68,6 +72,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
             while i < bytes.len() {
                 match bytes[i] {
                     b'c' => result.options.connected = true,
+                    b't' => result.options.triangle_free = true,
+                    b'f' => result.options.square_free = true,
+                    b'b' => result.options.bipartite = true,
                     b'l' => result.options.canonical = true,
                     b'u' => result.count = true,
                     b'q' => result.quiet = true,

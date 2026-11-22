@@ -43,7 +43,10 @@ assert_eq!(stats.graphs, 112);
 ```
 
 `EnumerateOptions` supports inclusive `min_edges`, `max_edges`, `min_degree`, and
-`max_degree` bounds, `connected`, and `canonical` output. `count()` enumerates
+`max_degree` bounds, `connected`, `canonical` output, and the restricted
+classes `triangle_free`, `square_free` (no 4-cycles) and `bipartite`.
+`generate_pruned` accepts C geng's `PREPRUNE`/`PRUNE` hooks for other
+hereditary classes. `count()` enumerates
 without encoding output. Each run returns a total and edge-count histogram;
 the generator can be reused after completion or early termination. Impossible
 constraints produce zero graphs; reversed explicit intervals return an error.
@@ -54,7 +57,7 @@ cargo run --release --bin canonaut-enum -- -qu -d3 -D3 10
 cargo run --release --bin canonaut-enum -- -l 7 8:12 > canonical7.g6
 ```
 
-The CLI supports `-c`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, and `-h`; see
+The CLI supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, and `-h`; see
 `canonaut-enum --help`. Graph6 is the default output, one graph per line. `-u` counts
 only and `-q` suppresses the stderr summary. An edge argument `E` means exactly
 `E` edges; `MIN:MAX` is inclusive, with `MIN:0` meaning no upper bound when
@@ -76,8 +79,10 @@ table budget is checked before allocation. Use `table_memory_limit` or
 `--table-memory-mib=N` to change it, or reduce the order/maximum degree.
 Degree bounds are tightened automatically before sizing tables. Connected
 requests with `n - 1` edges use a specialized tree-generation path.
-Sparse6, restricted graph classes, res/mod splitting, and Python bindings for
-generation are not implemented. Output order is not guaranteed to match C.
+Restricted classes are checked as each vertex is added, rather than while
+enumerating candidate neighbourhoods as C geng does; at order 12 they take
+about 4-6 times as long as C. Sparse6, other built-in classes, res/mod
+splitting, and Python bindings for generation are not implemented. Output order is not guaranteed to match C.
 See [the validation notes](repro/geng_review.md) for reference comparisons and
 regression checks.
 

@@ -11,8 +11,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Native `geng` library and CLI: streaming nonisomorphic simple graphs,
   inclusive edge/degree bounds, connectedness, count-only mode, graph6 output,
   and optional canonical labels. Subset-table allocations have a configurable
-  budget; orders are limited to one machine word. Restricted classes, sparse6,
-  and res/mod splitting are not yet supported.
+  budget; orders are limited to one machine word. Sparse6 and res/mod
+  splitting are not yet supported.
+- Built-in restricted classes for geng: `EnumerateOptions::triangle_free`,
+  `square_free` and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked
+  against brute-force filtering through order 8, OEIS counts through order 10
+  and C geng output sets through order 9.
 - `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait: C geng's `PREPRUNE` and
   `PRUNE` hooks, called on the same graphs in the same order, so hooks may
   keep per-order state derived from the parent's call (as surge does).

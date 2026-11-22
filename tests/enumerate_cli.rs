@@ -60,3 +60,16 @@ fn headers_help_and_errors() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn restricted_class_flags() {
+    for (flags, count) in [("-ut", 410), ("-uf", 351), ("-ub", 303), ("-uctfb", 30)] {
+        let output = run(&[flags, "8"]);
+        assert!(output.status.success());
+        let summary = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            summary.contains(&format!("{count} graphs generated")),
+            "{flags}: {summary}"
+        );
+    }
+}
