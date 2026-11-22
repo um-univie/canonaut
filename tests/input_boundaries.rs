@@ -123,3 +123,11 @@ fn try_new_reports_each_rejection_without_panicking() {
         "graph padding bits must be zero"
     );
 }
+
+#[test]
+#[allow(deprecated)]
+fn exported_stdio_macros_resolve() {
+    let mut stream = canonaut::io::OutputStream::stderr();
+    canonaut::fprintf!(stream, "").unwrap();
+    canonaut::fflush!(stream).unwrap();
+}

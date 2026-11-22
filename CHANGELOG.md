@@ -49,8 +49,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
 
+### Deprecated
+
+- `CanonautManager::preallocate`, which does nothing, and the C stdio shims in
+  `canonaut::io` (`fprintf`, `fflush`, `InputStream`, `InputSource` and the
+  exported `fprintf!`/`fflush!` macros). They will be removed in 2.0.
+
 ### Fixed
 
+- The exported `fprintf!` and `fflush!` macros referred to a module that does
+  not exist and failed to expand.
 - Generate dense geng requests through complements: when the degree bounds
   are symmetric under d -> n - 1 - d (including no degree bounds), classes
   with more than half of the possible edges are emitted as complements of

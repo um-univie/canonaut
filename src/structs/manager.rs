@@ -617,6 +617,10 @@ impl CanonautManager {
     }
 
     /// No-op; retained for API compatibility.
+    #[deprecated(
+        since = "1.2.0",
+        note = "does nothing; `CanonautManager::new` sizes the buffers"
+    )]
     pub fn preallocate(&mut self, _max_number_of_vertices: usize) {}
 
     /// Grows output buffers to fit a graph of `number_of_vertices` × `words_per_vertex`.
