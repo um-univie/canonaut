@@ -477,7 +477,6 @@ pub(crate) struct CanonautOptions {
     pub invariant_argument: u32,
     pub dispatch: DispatchVec,
     pub schreier: bool,
-    pub extra_options: *mut std::ffi::c_void,
     pub algorithm_context: AlgorithmContext,
 }
 
@@ -504,8 +503,6 @@ impl Default for CanonautOptions {
             invariant_argument: 0,
             dispatch: DISPATCH_GRAPH,
             schreier: false,
-            extra_options: std::ptr::null() as *const std::os::raw::c_void
-                as *mut std::os::raw::c_void,
             algorithm_context: AlgorithmContext::default(),
         }
     }

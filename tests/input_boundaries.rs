@@ -131,3 +131,21 @@ fn exported_stdio_macros_resolve() {
     canonaut::fprintf!(stream, "").unwrap();
     canonaut::fflush!(stream).unwrap();
 }
+
+#[test]
+fn managers_and_generators_can_move_between_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<canonaut::structs::CanonautManager>();
+    assert_send_sync::<canonaut::structs::SparseCanonautManager>();
+    assert_send_sync::<canonaut::enumerate::GraphEnumerator>();
+    assert_send_sync::<canonaut::group::PermutationGroup>();
+    let mut manager = canonaut::structs::CanonautManager::new(5);
+    let graph = canonaut::generators::generate_cycle_graph(5);
+    let orbits = std::thread::spawn(move || {
+        manager.canonize(&graph);
+        manager.statistics().number_of_orbits
+    })
+    .join()
+    .unwrap();
+    assert_eq!(orbits, 1);
+}

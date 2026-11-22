@@ -69,6 +69,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `CanonautManager`, `SparseCanonautManager` and `GraphEnumerator` are now `Send` and
+  `Sync`. An unused raw-pointer option field inherited from nauty's
+  `extra_options` prevented moving them to another thread.
 - The exported `fprintf!` and `fflush!` macros referred to a module that does
   not exist and failed to expand.
 - Generate dense geng requests through complements: when the degree bounds
