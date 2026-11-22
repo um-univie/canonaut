@@ -80,10 +80,10 @@ table budget is checked before allocation. Use `table_memory_limit` or
 `--table-memory-mib=N` to change it, or reduce the order/maximum degree.
 Degree bounds are tightened automatically before sizing tables. Connected
 requests with `n - 1` edges use a specialized tree-generation path.
-Restricted classes are checked as each vertex is added, rather than while
-enumerating candidate neighbourhoods as C geng does; at order 12 they take
-about 4-6 times as long as C. Sparse6 and other built-in classes are not
-implemented. Python exposes generation as `canonaut.enumerate_graphs`.
+Restricted classes are enforced while enumerating candidate neighbourhoods,
+as in C geng: only neighbour sets without a triangle, a common neighbour or an
+odd cycle through the new vertex are built. Sparse6 and other built-in classes
+are not implemented. Python exposes generation as `canonaut.enumerate_graphs`.
 
 `res` and `modulus` split a request into disjoint parts that together give
 the whole output, as C geng's `res/mod` argument does (the parts themselves

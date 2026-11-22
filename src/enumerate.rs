@@ -166,9 +166,13 @@ impl<P: EnumeratePrune + ?Sized> EnumeratePrune for &mut P {
     }
 }
 
-/// The restricted classes in [`EnumerateOptions`], as a `PREPRUNE` hook. Each class
-/// is hereditary, so testing only the structures through the vertex just
-/// added rejects exactly the graphs outside the class.
+/// The restricted classes in [`EnumerateOptions`]. Each class is hereditary, and
+/// adjoining a vertex joined to S to a graph in the class stays in it exactly
+/// when no two members of S conflict: for triangle-free graphs, when they are
+/// adjacent; for 4-cycle-free graphs, when they share a neighbor; for
+/// bipartite graphs, when they lie on opposite sides of one component. So
+/// `extend` enumerates only the subsets without a conflicting pair, as C geng
+/// restricts its candidate neighbourhoods, instead of testing each child.
 #[derive(Clone, Copy, Debug)]
 struct ClassFilter {
     triangle_free: bool,
@@ -183,76 +187,84 @@ impl ClassFilter {
             bipartite: options.bipartite,
         })
     }
-}
-impl EnumeratePrune for ClassFilter {
-    #[inline]
-    fn preprune(&mut self, graph: EnumeratedGraph<'_>, _target_order: usize) -> bool {
-        let rows = graph.adjacency();
-        let last = rows.len() - 1;
-        let neighbors = rows[last];
-        if self.triangle_free {
-            let mut rest = neighbors;
-            while rest != 0 {
-                let v = rest.leading_zeros() as usize;
-                if rows[v] & neighbors != 0 {
-                    return true;
+    /// conflicts[v] has bit u (least significant first) when u and v may not
+    /// both be neighbors of a new vertex. `graph` is in the class.
+    fn conflicts(&self, graph: &[usize], conflicts: &mut [usize; MAX_ORDER]) {
+        let n = graph.len();
+        for (v, (conflict, &row)) in conflicts.iter_mut().zip(graph).enumerate() {
+            let mut mask = 0;
+            if self.triangle_free {
+                mask |= row;
+            }
+            if self.square_free {
+                let mut rest = row;
+                while rest != 0 {
+                    let w = rest.leading_zeros() as usize;
+                    rest &= !bit(w);
+                    mask |= graph[w];
                 }
-                rest &= !bit(v);
+                mask &= !bit(v);
+            }
+            *conflict = mask.reverse_bits();
+        }
+        if self.bipartite {
+            let mut unseen = usize::MAX << (MAX_ORDER - n);
+            while unseen != 0 {
+                let start = bit(unseen.leading_zeros() as usize);
+                unseen &= !start;
+                let mut sides = [start, 0];
+                let mut frontier = start;
+                let mut side = 0;
+                while frontier != 0 {
+                    let mut reached = 0;
+                    let mut rest = frontier;
+                    while rest != 0 {
+                        let v = rest.leading_zeros() as usize;
+                        reached |= graph[v];
+                        rest &= !bit(v);
+                    }
+                    side ^= 1;
+                    frontier = reached & unseen;
+                    unseen &= !frontier;
+                    sides[side] |= frontier;
+                }
+                for side in 0..2 {
+                    let other = sides[1 - side].reverse_bits();
+                    let mut rest = sides[side];
+                    while rest != 0 {
+                        let v = rest.leading_zeros() as usize;
+                        rest &= !bit(v);
+                        conflicts[v] |= other;
+                    }
+                }
             }
         }
-        // Every 4-cycle through the new vertex x is x-a-v-b-x for some v
-        // sharing the two neighbours a, b with x.
-        if self.square_free
-            && rows[..last]
-                .iter()
-                .any(|row| (row & neighbors).count_ones() >= 2)
-        {
-            return true;
-        }
-        self.bipartite && !is_bipartite(rows)
     }
 }
-/// Two-colours each component breadth first, one bit-parallel layer at a time.
-fn is_bipartite(rows: &[usize]) -> bool {
-    let mut unseen = usize::MAX << (MAX_ORDER - rows.len());
-    while unseen != 0 {
-        let start = bit(unseen.leading_zeros() as usize);
-        unseen &= !start;
-        let mut sides = [start, 0];
-        let mut frontier = start;
-        let mut side = 0;
-        while frontier != 0 {
-            let mut reached = 0;
-            let mut rest = frontier;
-            while rest != 0 {
-                let v = rest.leading_zeros() as usize;
-                reached |= rows[v];
-                rest &= !bit(v);
-            }
-            if reached & sides[side] != 0 {
-                return false;
-            }
-            side ^= 1;
-            frontier = reached & unseen;
-            unseen &= !frontier;
-            sides[side] |= frontier;
-        }
-    }
-    true
+
+/// How `extend` lists the neighbor subsets of a new vertex.
+#[derive(Clone, Copy, Debug)]
+enum Subsets {
+    /// Every subset, from the shared tables.
+    All,
+    /// Subsets meeting each component at most once, in numeric order.
+    Forest,
+    /// Subsets without a pair conflicting under the classes, by cardinality
+    /// and then numeric order, as `All` visits them.
+    Classes(ClassFilter),
 }
-/// Applies the built-in class filter before the caller's hooks.
-struct WithClasses<P> {
-    classes: ClassFilter,
-    pruner: P,
-}
-impl<P: EnumeratePrune> EnumeratePrune for WithClasses<P> {
+impl Subsets {
     #[inline]
-    fn preprune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
-        self.classes.preprune(graph, target_order) || self.pruner.preprune(graph, target_order)
+    fn per_node(self) -> bool {
+        !matches!(self, Self::All)
     }
+    /// Sort key of the per-node subset lists.
     #[inline]
-    fn prune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
-        self.pruner.prune(graph, target_order)
+    fn key(self, set: usize) -> (u32, usize) {
+        match self {
+            Self::Classes(_) => (set.count_ones(), set),
+            _ => (0, set),
+        }
     }
 }
 
@@ -441,8 +453,11 @@ impl SharedLevel {
 /// Mutable subset-orbit state for one parent order, owned by a single worker.
 #[derive(Default)]
 struct LevelState {
-    /// Forest generation rebuilds its graph-dependent subset list per node.
-    tree_sets: Vec<usize>,
+    /// Forest and class generation rebuild a graph-dependent subset list per
+    /// node.
+    node_sets: Vec<usize>,
+    /// Sorting buffer for `node_sets`.
+    scratch: Vec<usize>,
     parents: Vec<usize>,
     lo: usize,
     hi: usize,
@@ -456,20 +471,20 @@ struct LevelState {
     bounds_cache: Option<(usize, usize, Option<(usize, usize)>)>,
 }
 impl LevelState {
-    fn new(count: usize, tree: bool) -> Result<Self, EnumerateError> {
+    fn new(count: usize, per_node: bool) -> Result<Self, EnumerateError> {
         let mut parents = Vec::new();
         parents
             .try_reserve_exact(count)
             .map_err(|_| EnumerateError::AllocationFailed)?;
         parents.resize(count, 0);
-        let mut tree_sets = Vec::new();
-        if tree {
-            tree_sets
+        let mut node_sets = Vec::new();
+        if per_node {
+            node_sets
                 .try_reserve_exact(count)
                 .map_err(|_| EnumerateError::AllocationFailed)?;
         }
         Ok(Self {
-            tree_sets,
+            node_sets,
             parents,
             ..Default::default()
         })
@@ -481,37 +496,67 @@ impl LevelState {
         // Rigid and refinement-rejected candidates never need subset orbits.
         self.initialized = false;
     }
-    fn prepare_tree(&mut self, graph: &[usize], (lower, upper): (usize, usize)) {
-        // Adjoining a vertex to a forest preserves acyclicity exactly when its
-        // neighbors lie in distinct components. Build only those subsets.
-        let mut components = [0; MAX_ORDER];
-        let mut unseen = usize::MAX << (MAX_ORDER - graph.len());
-        while unseen != 0 {
-            let component = take_component(graph, &mut unseen);
-            let mask = component.reverse_bits();
-            let mut members = mask;
-            while members != 0 {
-                let v = members.trailing_zeros() as usize;
-                members &= members - 1;
-                components[v] = mask;
+    fn prepare_sets(&mut self, graph: &[usize], (lower, upper): (usize, usize), mode: Subsets) {
+        // Build only the subsets without a conflicting pair of vertices.
+        let mut conflicts = [0; MAX_ORDER];
+        match mode {
+            // Adjoining a vertex to a forest preserves acyclicity exactly when
+            // its neighbors lie in distinct components.
+            Subsets::Forest => {
+                let mut unseen = usize::MAX << (MAX_ORDER - graph.len());
+                while unseen != 0 {
+                    let component = take_component(graph, &mut unseen);
+                    let mask = component.reverse_bits();
+                    let mut members = mask;
+                    while members != 0 {
+                        let v = members.trailing_zeros() as usize;
+                        members &= members - 1;
+                        conflicts[v] = mask;
+                    }
+                }
             }
+            Subsets::Classes(classes) => classes.conflicts(graph, &mut conflicts),
+            Subsets::All => unreachable!("shared subsets are not rebuilt"),
         }
-        let sets = &mut self.tree_sets;
+        let sets = &mut self.node_sets;
         sets.clear();
         sets.push(0);
-        for (v, &component) in components.iter().enumerate().take(graph.len()) {
+        for (v, &conflict) in conflicts.iter().enumerate().take(graph.len()) {
             let count = sets.len();
             for i in 0..count {
                 let subset = sets[i];
-                if subset & component == 0 && (subset.count_ones() as usize) < upper {
+                if subset & conflict == 0 && (subset.count_ones() as usize) < upper {
                     sets.push(subset | (1usize << v));
                 }
             }
         }
-        sets.retain(|s| s.count_ones() as usize >= lower);
-        // Numeric order permits lookup without an inverse table. Automorphisms
-        // preserve both cardinality and the one-neighbor-per-component rule.
-        sets.sort_unstable();
+        // Each pass appends sets containing v after those below 2^v, so the
+        // list is in numeric order. A sorted list permits lookup without an
+        // inverse table; automorphisms preserve cardinality and conflicts.
+        if let Subsets::Classes(_) = mode {
+            // Stable counting sort by cardinality, dropping those below lower.
+            let mut starts = [0usize; MAX_ORDER + 2];
+            for &set in sets.iter() {
+                starts[set.count_ones() as usize + 1] += 1;
+            }
+            starts[..=lower].fill(0);
+            for k in 1..starts.len() {
+                starts[k] += starts[k - 1];
+            }
+            let scratch = &mut self.scratch;
+            scratch.clear();
+            scratch.resize(starts[MAX_ORDER + 1], 0);
+            for &set in sets.iter() {
+                let k = set.count_ones() as usize;
+                if k >= lower {
+                    scratch[starts[k]] = set;
+                    starts[k] += 1;
+                }
+            }
+            std::mem::swap(sets, scratch);
+        } else {
+            sets.retain(|s| s.count_ones() as usize >= lower);
+        }
         self.lo = 0;
         self.hi = sets.len();
         self.lower = lower;
@@ -530,15 +575,15 @@ fn root(parents: &mut [usize], mut i: usize) -> usize {
 struct Orbits<'a> {
     shared: &'a SharedLevel,
     state: &'a mut LevelState,
-    tree: bool,
+    mode: Subsets,
     /// Degrees of the node with (order, min_degree), used to skip subsets
     /// that `extend` will reject anyway. `None` processes every subset.
     rules: Option<(&'a [usize], usize, usize)>,
 }
 impl Orbits<'_> {
     fn prepare(&mut self, graph: &[usize], bounds: (usize, usize)) {
-        if self.tree {
-            self.state.prepare_tree(graph, bounds);
+        if self.mode.per_node() {
+            self.state.prepare_sets(graph, bounds, self.mode);
         } else {
             self.state.prepare(self.shared, bounds);
         }
@@ -548,12 +593,9 @@ impl AutomorphismObserver for Orbits<'_> {
     fn automorphism(&mut self, permutation: &[u32]) {
         let shared = self.shared;
         let state = &mut *self.state;
-        let sets: &[usize] = if self.tree {
-            &state.tree_sets
-        } else {
-            &shared.sets
-        };
-        let (lo, hi, tree) = (state.lo, state.hi, self.tree);
+        let (mode, tree) = (self.mode, self.mode.per_node());
+        let sets: &[usize] = if tree { &state.node_sets } else { &shared.sets };
+        let (lo, hi) = (state.lo, state.hi);
         let (inverse, starts) = (&shared.inverse[..], &shared.starts[..]);
         let parents = &mut state.parents[..];
         if !state.initialized {
@@ -603,7 +645,8 @@ impl AutomorphismObserver for Orbits<'_> {
                 image |= 1usize << permutation[v];
             }
             let j = if tree {
-                sets.binary_search(&image).expect("forest subset image")
+                sets.binary_search_by_key(&mode.key(image), |&s| mode.key(s))
+                    .expect("per-node subset image")
             } else if !inverse.is_empty() {
                 inverse[image] as usize
             } else {
@@ -919,6 +962,9 @@ struct Engine {
     canonical: bool,
     feasible: bool,
     tree: bool,
+    subsets: Subsets,
+    /// `subsets.per_node()`, tested on every node.
+    per_node: bool,
     levels: Vec<SharedLevel>,
     /// Edge counts of generated graphs emitted unchanged.
     direct: RangeInclusive<usize>,
@@ -940,6 +986,7 @@ impl Engine {
         connected: bool,
         canonical: bool,
         table_memory_limit: usize,
+        classes: Option<ClassFilter>,
     ) -> Result<Self, EnumerateError> {
         let max_degree = max_degree.unwrap_or(n - 1).min(n - 1);
         let max_edges = max_edges.unwrap_or(n * (n - 1) / 2).min(n * max_degree / 2);
@@ -956,6 +1003,12 @@ impl Engine {
         }
         let feasible = feasible_degree && min_edges <= max_edges;
         let tree = connected && max_edges == n - 1;
+        // Forests are in every class, so trees ignore the classes.
+        let subsets = match classes {
+            _ if tree => Subsets::Forest,
+            Some(classes) => Subsets::Classes(classes),
+            None => Subsets::All,
+        };
         if feasible {
             // All other vertices must receive at least min_degree. Feasibility
             // above establishes n * min_degree <= 2 * max_edges, so subtraction
@@ -975,14 +1028,14 @@ impl Engine {
             // Index levels by the parent order; level zero is never searched.
             levels.push(SharedLevel::default());
             for m in 1..n {
-                levels.push(if tree {
+                levels.push(if subsets.per_node() {
                     SharedLevel::default()
                 } else {
                     SharedLevel::new(m, max_degree)?
                 });
             }
             table_bytes = bytes;
-            if !tree {
+            if !subsets.per_node() {
                 let mut budget =
                     (table_memory_limit as u128 - bytes).min(INVERSE_TABLE_BUDGET as u128) as usize;
                 let before = budget;
@@ -1002,6 +1055,8 @@ impl Engine {
             canonical,
             feasible,
             tree,
+            subsets,
+            per_node: subsets.per_node(),
             levels,
             direct: 0..=n * (n - 1) / 2,
             complement: RangeInclusive::new(1, 0),
@@ -1102,12 +1157,12 @@ impl Worker {
         if engine.feasible {
             levels.push(LevelState::default());
             for m in 1..engine.order {
-                let count = if engine.tree {
+                let count = if engine.per_node {
                     subset_count(m, engine.max_degree) as usize
                 } else {
                     engine.levels[m].sets.len()
                 };
-                levels.push(LevelState::new(count, engine.tree)?);
+                levels.push(LevelState::new(count, engine.subsets.per_node())?);
             }
         }
         Ok(Self {
@@ -1141,8 +1196,8 @@ impl Worker {
             return Ok(());
         };
         let graph = [0; MAX_ORDER];
-        if engine.tree {
-            self.levels[1].prepare_tree(&graph[..1], bounds);
+        if engine.per_node {
+            self.levels[1].prepare_sets(&graph[..1], bounds, engine.subsets);
         }
         self.extend(engine, &graph, &[0; MAX_ORDER], 1, 0, true, bounds, out)
     }
@@ -1281,13 +1336,13 @@ impl Worker {
             components: components.as_ref(),
         };
         let buffers = (&mut child, &mut child_degrees);
-        if engine.tree {
+        if engine.per_node {
             for i in 0..self.levels[n].hi {
                 let level = &self.levels[n];
                 if !rigid && level.parents[i] != i {
                     continue;
                 }
-                let subset = level.tree_sets[i];
+                let subset = level.node_sets[i];
                 let size = subset.count_ones() as usize;
                 if size < lower
                     || size > upper
@@ -1496,7 +1551,7 @@ impl Worker {
             let orbits = Orbits {
                 shared: &engine.levels[n + 1],
                 state: &mut self.levels[n + 1],
-                tree: engine.tree,
+                mode: engine.subsets,
                 rules: Some((&child_degrees[..n + 1], engine.order, engine.min_degree)),
             };
             let accepted = self.search.accept_intermediate(
@@ -1622,6 +1677,7 @@ impl GraphEnumerator {
                 false,
                 options.canonical,
                 options.table_memory_limit,
+                None,
             )?;
             engine.direct = direct;
             engine.complement = complement;
@@ -1636,6 +1692,7 @@ impl GraphEnumerator {
                 options.connected,
                 options.canonical,
                 options.table_memory_limit,
+                ClassFilter::of(&options),
             )?
         };
         if !engine.feasible {
@@ -1686,6 +1743,7 @@ impl GraphEnumerator {
                     true,
                     options.canonical,
                     limit,
+                    None,
                 )
             })
             .transpose()?;
@@ -1700,6 +1758,7 @@ impl GraphEnumerator {
             false,
             options.canonical,
             (limit as u128 - used) as usize,
+            None,
         )?;
         complement.direct = RangeInclusive::new(1, 0);
         complement.complement = low..=high;
@@ -1734,10 +1793,7 @@ impl GraphEnumerator {
         &mut self,
         visitor: impl FnMut(EnumeratedGraph<'_>) -> ControlFlow<()>,
     ) -> Result<EnumerationStats, EnumerateError> {
-        match ClassFilter::of(&self.options) {
-            None => self.run(visitor, ()),
-            Some(classes) => self.run(visitor, classes),
-        }
+        self.run(visitor, ())
     }
     /// Like [`generate`](Self::generate), with C geng's `PREPRUNE` and `PRUNE`
     /// hooks; see [`EnumeratePrune`]. Counts include only graphs that pass both.
@@ -1751,10 +1807,7 @@ impl GraphEnumerator {
         pruner: impl EnumeratePrune,
         visitor: impl FnMut(EnumeratedGraph<'_>) -> ControlFlow<()>,
     ) -> Result<EnumerationStats, EnumerateError> {
-        if let Some(classes) = ClassFilter::of(&self.options) {
-            // Never uses complements: see `new`.
-            return self.run(visitor, WithClasses { classes, pruner });
-        }
+        // Restricted classes never use complements: see `new`.
         if !self.uses_complements {
             return self.run(visitor, pruner);
         }
@@ -2206,7 +2259,7 @@ mod tests {
                 graph[u] |= bit(v);
                 graph[v] |= bit(u);
             }
-            level.prepare_tree(&graph, (lower, upper));
+            level.prepare_sets(&graph, (lower, upper), Subsets::Forest);
             // A forest extension has no cycle iff its component count falls
             // by exactly the number of added edges minus one.
             let before = component_count(&graph);
@@ -2227,7 +2280,7 @@ mod tests {
                     component_count(&child) + size == before + 1
                 })
                 .collect();
-            assert_eq!(level.tree_sets, expected);
+            assert_eq!(level.node_sets, expected);
             // Reverse vertex labels within each component; these forests are
             // paths, so this independently supplies a valid automorphism.
             let mut permutation: Vec<_> = (0..6u32).collect();
@@ -2242,17 +2295,91 @@ mod tests {
             Orbits {
                 shared: &shared,
                 state: &mut level,
-                tree: true,
+                mode: Subsets::Forest,
                 rules: None,
             }
             .automorphism(&permutation);
-            for i in 0..level.tree_sets.len() {
-                let subset = level.tree_sets[i];
+            for i in 0..level.node_sets.len() {
+                let subset = level.node_sets[i];
                 let image = (0..6)
                     .filter(|v| subset & (1 << v) != 0)
                     .fold(0, |mask, v| mask | (1 << permutation[v]));
                 let j = expected.iter().position(|&s| s == image).unwrap();
                 assert_eq!(root(&mut level.parents, i), i.min(j));
+            }
+        }
+    }
+
+    #[test]
+    fn class_subsets_match_exhaustive_filter() {
+        fn has_triangle(g: &[usize]) -> bool {
+            (0..g.len()).any(|v| (0..v).any(|u| g[v] & bit(u) != 0 && g[u] & g[v] != 0))
+        }
+        fn has_square(g: &[usize]) -> bool {
+            (0..g.len())
+                .any(|v| (0..v).any(|u| (g[u] & g[v] & !bit(u) & !bit(v)).count_ones() >= 2))
+        }
+        fn bipartite(g: &[usize]) -> bool {
+            let n = g.len();
+            (0usize..1 << n).any(|sides| {
+                (0..n).all(|v| {
+                    (0..n).all(|u| g[v] & bit(u) == 0 || (sides >> u ^ sides >> v) & 1 == 1)
+                })
+            })
+        }
+        let n = 6;
+        let mut level = LevelState::new(1 << n, true).unwrap();
+        // Every graph on 6 vertices: rows from the 15 edge bits.
+        for edges in 0u32..1 << 15 {
+            let mut graph = [0; 6];
+            let mut k = 0;
+            for v in 0..n {
+                for u in 0..v {
+                    if edges >> k & 1 == 1 {
+                        graph[u] |= bit(v);
+                        graph[v] |= bit(u);
+                    }
+                    k += 1;
+                }
+            }
+            if edges % 7 != 0 {
+                continue; // a deterministic sample keeps this fast
+            }
+            for flags in 1..8 {
+                let classes = ClassFilter {
+                    triangle_free: flags & 1 != 0,
+                    square_free: flags & 2 != 0,
+                    bipartite: flags & 4 != 0,
+                };
+                let inside = |g: &[usize]| {
+                    !(classes.triangle_free && has_triangle(g))
+                        && !(classes.square_free && has_square(g))
+                        && !(classes.bipartite && !bipartite(g))
+                };
+                if !inside(&graph) {
+                    continue;
+                }
+                let (lower, upper) = (1, 4);
+                level.prepare_sets(&graph, (lower, upper), Subsets::Classes(classes));
+                let mut expected: Vec<_> = (0usize..1 << n)
+                    .filter(|&subset| {
+                        let size = subset.count_ones() as usize;
+                        if !(lower..=upper).contains(&size) {
+                            return false;
+                        }
+                        let mut child = [0; 7];
+                        child[..6].copy_from_slice(&graph);
+                        for v in 0..n {
+                            if subset & (1 << v) != 0 {
+                                child[v] |= bit(6);
+                                child[6] |= bit(v);
+                            }
+                        }
+                        inside(&child)
+                    })
+                    .collect();
+                expected.sort_by_key(|&s| (s.count_ones(), s));
+                assert_eq!(level.node_sets, expected, "{edges:#x} {classes:?}");
             }
         }
     }
@@ -2312,7 +2439,7 @@ mod tests {
         let mut orbits = Orbits {
             shared: &shared,
             state: &mut level,
-            tree: false,
+            mode: Subsets::All,
             rules: None,
         };
         // A cycle and a transposition generate S_n: each cardinality must

@@ -25,7 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Built-in restricted classes: `EnumerateOptions::triangle_free`, `square_free`
   and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked against
   brute-force filtering through order 8, OEIS counts through order 10 and C
-  geng output sets through order 9.
+  geng output sets through order 9. Each node lists only the neighbour sets
+  that keep the graph in the class, so the classes run about as fast as C
+  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 0.91–0.96 times
+  C's time).
 - `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's `res/mod`
   argument and Python's `res=`/`modulus=`. Parts are disjoint and cover the
   output, so they can run in parallel; they are not the same parts as C
