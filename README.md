@@ -280,6 +280,25 @@ The dense API and its existing canonical forms are unchanged. This addition
 does not include Traces, weighted graphs, or sparse6 I/O. Python bindings
 continue to use the dense backend.
 
+## graph6 files
+
+`graph6::Graph6Reader` streams `DenseGraph`s from any `BufRead`, so large
+`geng` outputs need not fit in memory. Invalid records carry their line number
+and reading continues; `graph6::write_graph6` writes one record.
+
+```rust
+use canonaut::graph6::Graph6Reader;
+use std::collections::HashSet;
+use std::io::BufReader;
+
+let file = BufReader::new(std::fs::File::open("graphs.g6")?);
+let mut manager = CanonautManager::new(64);
+let mut classes = HashSet::new();
+for graph in Graph6Reader::new(file) {
+    classes.insert(manager.canonical_key(&graph?));
+}
+```
+
 ## Low-level API
 
 Use `canonaut::structs::add_one_edge`/`add_one_arc` and `CanonautManager::canonize`

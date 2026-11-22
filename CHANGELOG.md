@@ -31,6 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CanonicalKey` combining canonical adjacency, canonical colours and
   directedness, and an isomorphism test with early rejection on order, edge
   count and colour multiset.
+- `graph6::Graph6Reader`: stream graphs from any `BufRead`, one reusable line
+  buffer, with line numbers on invalid records (`Graph6ReadError`).
 - `group` module: `PermutationGroup` builds a stabilizer chain from
   generators (deterministic Schreier–Sims) and reports the exact order,
   membership, and every element without storing them; it stands in for

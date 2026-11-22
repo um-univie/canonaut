@@ -146,6 +146,104 @@ pub fn parse_graph6_file(contents: &[u8]) -> Vec<Result<DenseGraph, Graph6Error>
         .collect()
 }
 
+/// Why [`Graph6Reader`] could not produce the next graph.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Graph6ReadError {
+    /// Reading from the underlying source failed.
+    Io(std::io::Error),
+    /// The record on `line` (1-based, counting every physical line) is invalid.
+    Parse { line: usize, error: Graph6Error },
+}
+
+impl std::fmt::Display for Graph6ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "reading graph6 input: {error}"),
+            Self::Parse { line, error } => write!(f, "graph6 line {line}: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Graph6ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Parse { error, .. } => Some(error),
+        }
+    }
+}
+
+/// Streams graphs from graph6 input, one record per line, without reading the
+/// whole input into memory. Blank lines are skipped, as in
+/// [`parse_graph6_file`]. An invalid record is reported with its line number
+/// and reading continues with the next line; an I/O error is returned once,
+/// after which the iterator ends.
+///
+/// ```
+/// use canonaut::graph6::Graph6Reader;
+/// let input = &b"A_\nBw\n\nCF\n"[..];
+/// let orders: Vec<usize> = Graph6Reader::new(input)
+///     .map(|graph| graph.unwrap().number_of_vertices())
+///     .collect();
+/// assert_eq!(orders, [2, 3, 4]);
+/// ```
+pub struct Graph6Reader<R> {
+    reader: R,
+    line: Vec<u8>,
+    line_number: usize,
+    failed: bool,
+}
+
+impl<R: std::io::BufRead> Graph6Reader<R> {
+    /// Wraps a buffered reader, e.g. `BufReader::new(File::open(path)?)` or
+    /// `std::io::stdin().lock()`.
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            line: Vec::new(),
+            line_number: 0,
+            failed: false,
+        }
+    }
+
+    /// Returns the underlying reader.
+    pub fn into_inner(self) -> R {
+        self.reader
+    }
+}
+
+impl<R: std::io::BufRead> Iterator for Graph6Reader<R> {
+    type Item = Result<DenseGraph, Graph6ReadError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.failed {
+            self.line.clear();
+            match self.reader.read_until(b'\n', &mut self.line) {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(Graph6ReadError::Io(error)));
+                }
+            }
+            self.line_number += 1;
+            let record = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
+            if record.is_empty() || record == b"\r" {
+                continue;
+            }
+            return Some(
+                parse_graph6(record).map_err(|error| Graph6ReadError::Parse {
+                    line: self.line_number,
+                    error,
+                }),
+            );
+        }
+        None
+    }
+}
+
 /// Write a simple undirected graph as one graph6 record, including a newline.
 /// Directed graphs and self-loops return `InvalidInput`. Vertex colours are
 /// not encoded by graph6.
