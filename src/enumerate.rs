@@ -164,7 +164,11 @@ impl<P: EnumeratePrune + ?Sized> EnumeratePrune for &mut P {
 }
 
 /// Bounds are inclusive. Impossible bounds generate no graphs.
+///
+/// Construct with [`EnumerateOptions::new`] and set fields; new options may be
+/// added in minor releases.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EnumerateOptions {
     pub order: usize,
     pub min_edges: usize,
@@ -195,6 +199,7 @@ impl EnumerateOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EnumerateError {
     UnsupportedOrder(usize),
     InvalidBounds,
@@ -245,6 +250,7 @@ impl EnumeratedGraph<'_> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EnumerationStats {
     pub graphs: u64,
     pub by_edges: Vec<u64>,
