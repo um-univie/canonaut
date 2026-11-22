@@ -24,6 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closure, so callers can collect generators without global state. The
   closure sees the same permutations as `with_automorphism_callback`; calls
   without a closure compile to the same search as before.
+- `ValidatedGraph::try_new` and `GraphError`: validate raw adjacency without
+  panicking. `ValidatedGraph::new` and the `canonize` entry points panic with
+  the same messages as before.
 - `group` module: `PermutationGroup` builds a stabilizer chain from
   generators (deterministic Schreier–Sims) and reports the exact order,
   membership, and every element without storing them; it stands in for

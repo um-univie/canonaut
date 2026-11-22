@@ -94,3 +94,32 @@ fn invalid_lengths_and_dense_metadata_are_rejected() {
     graph.words_per_vertex = 0;
     assert!(catch_unwind(|| CanonautManager::new(3).canonize_graph(&graph)).is_err());
 }
+
+#[test]
+fn try_new_reports_each_rejection_without_panicking() {
+    use canonaut::structs::{GraphError, ValidatedGraph};
+    let bits = usize::BITS as usize;
+    assert!(ValidatedGraph::try_new(&[]).is_ok());
+    assert_eq!(
+        ValidatedGraph::try_new(&vec![0; bits + 1]).unwrap_err(),
+        GraphError::InvalidLength
+    );
+    // Order 3: the padding starts at bit 3 from the most significant end.
+    let padded = [0, 1usize << (bits - 4), 0];
+    assert_eq!(
+        ValidatedGraph::try_new(&padded).unwrap_err(),
+        GraphError::NonzeroPadding
+    );
+    let mut multiword = vec![0usize; (bits + 1) * 2];
+    multiword[1] = 1; // row 0, last word, bit beyond vertex `bits`
+    assert_eq!(
+        ValidatedGraph::try_new(&multiword).unwrap_err(),
+        GraphError::NonzeroPadding
+    );
+    multiword[1] = 1usize << (bits - 1); // vertex `bits`: inside the graph
+    assert!(ValidatedGraph::try_new(&multiword).is_ok());
+    assert_eq!(
+        GraphError::NonzeroPadding.to_string(),
+        "graph padding bits must be zero"
+    );
+}

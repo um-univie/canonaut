@@ -44,12 +44,37 @@ pub struct ValidatedGraph<'a> {
     pub(crate) words_per_vertex: usize,
 }
 
+/// Why raw adjacency was rejected by [`ValidatedGraph::try_new`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GraphError {
+    /// The slice length is not `n * ceil(n / usize::BITS)` for any `n`.
+    InvalidLength,
+    /// The order exceeds the largest order the search supports.
+    OrderTooLarge,
+    /// A bit outside `0..n` is set in some adjacency row.
+    NonzeroPadding,
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLength => "graph slice length does not correspond to a valid (n, m) pair",
+            Self::OrderTooLarge => "graph order exceeds the supported limit",
+            Self::NonzeroPadding => "graph padding bits must be zero",
+        })
+    }
+}
+
+impl std::error::Error for GraphError {}
+
 impl<'a> ValidatedGraph<'a> {
     /// Borrows a flat MSB-0 adjacency matrix without copying it.
     ///
     /// # Panics
     /// Panics if the length is not `n * ceil(n / usize::BITS)` for a supported order,
-    /// or if a padding bit outside `0..n` is set.
+    /// or if a padding bit outside `0..n` is set. [`try_new`](Self::try_new)
+    /// returns these conditions as errors instead.
     #[inline]
     pub fn new(adjacency: &'a [usize]) -> Self {
         let len = adjacency.len();
@@ -65,14 +90,23 @@ impl<'a> ValidatedGraph<'a> {
     #[inline(never)]
     fn infer_order(adjacency: &'a [usize]) -> Self {
         let len = adjacency.len();
-        // n*m is strictly increasing, with m = ceil(n/W).
-        let words = ((len - 1) / W).isqrt() + 1;
-        let vertices = len / words;
+        let (vertices, valid) = Self::order_for_length(len);
         assert!(
-            len % words == 0 && words_needed(vertices) == words,
+            valid,
             "graph slice length does not correspond to a valid (n, m) pair"
         );
         Self::with_order(adjacency, vertices)
+    }
+
+    /// n*m is strictly increasing, with m = ceil(n/W); `len > W`.
+    #[inline]
+    fn order_for_length(len: usize) -> (usize, bool) {
+        let words = ((len - 1) / W).isqrt() + 1;
+        let vertices = len / words;
+        (
+            vertices,
+            len % words == 0 && words_needed(vertices) == words,
+        )
     }
 
     pub(crate) fn with_order(adjacency: &'a [usize], vertices: usize) -> Self {
@@ -86,28 +120,66 @@ impl<'a> ValidatedGraph<'a> {
             vertices * words,
             "graph slice length does not match the vertex count"
         );
-        let used = vertices % W;
-        if used != 0 {
-            // Reduce first, then test once: the single-word case vectorizes.
-            // Multiword graphs only need the last word of each adjacency row.
-            let last_words = if words == 1 {
-                adjacency.iter().fold(0, |bits, &word| bits | word)
-            } else {
-                adjacency
-                    .chunks_exact(words)
-                    .fold(0, |bits, row| bits | row[words - 1])
-            };
-            assert_eq!(
-                last_words & (usize::MAX >> used),
-                0,
-                "graph padding bits must be zero"
-            );
-        }
+        assert!(
+            Self::padding_is_zero(adjacency, vertices, words),
+            "graph padding bits must be zero"
+        );
         Self {
             adjacency,
             number_of_vertices: vertices,
             words_per_vertex: words,
         }
+    }
+
+    #[inline]
+    fn padding_is_zero(adjacency: &[usize], vertices: usize, words: usize) -> bool {
+        let used = vertices % W;
+        if used == 0 {
+            return true;
+        }
+        // Reduce first, then test once: the single-word case vectorizes.
+        // Multiword graphs only need the last word of each adjacency row.
+        let last_words = if words == 1 {
+            adjacency.iter().fold(0, |bits, &word| bits | word)
+        } else {
+            adjacency
+                .chunks_exact(words)
+                .fold(0, |bits, row| bits | row[words - 1])
+        };
+        last_words & (usize::MAX >> used) == 0
+    }
+
+    /// Like [`new`](Self::new), but reports invalid input as a [`GraphError`].
+    ///
+    /// ```
+    /// use canonaut::structs::{GraphError, ValidatedGraph};
+    /// assert!(ValidatedGraph::try_new(&[0, 0]).is_ok());
+    /// // No order n has n * ceil(n / usize::BITS) == 65.
+    /// assert_eq!(ValidatedGraph::try_new(&[0; 65]).unwrap_err(), GraphError::InvalidLength);
+    /// assert_eq!(ValidatedGraph::try_new(&[1, 0]).unwrap_err(), GraphError::NonzeroPadding);
+    /// ```
+    pub fn try_new(adjacency: &'a [usize]) -> Result<Self, GraphError> {
+        let len = adjacency.len();
+        let vertices = if len <= W {
+            len
+        } else {
+            match Self::order_for_length(len) {
+                (vertices, true) => vertices,
+                _ => return Err(GraphError::InvalidLength),
+            }
+        };
+        if vertices > (crate::consts::ALGORITHM_INFINITY - 2) as usize {
+            return Err(GraphError::OrderTooLarge);
+        }
+        let words = words_needed(vertices);
+        if !Self::padding_is_zero(adjacency, vertices, words) {
+            return Err(GraphError::NonzeroPadding);
+        }
+        Ok(Self {
+            adjacency,
+            number_of_vertices: vertices,
+            words_per_vertex: words,
+        })
     }
 }
 

@@ -319,6 +319,8 @@ let colors: Vec<u32> = (0..65).map(|v| v % 3).collect();
 manager.canonize_validated_with_colors(&graph, &colors);
 ```
 
+`ValidatedGraph::new` panics on malformed input; `ValidatedGraph::try_new`
+returns a `GraphError` instead, for adjacency read from untrusted sources.
 The view holds an immutable borrow, so its adjacency cannot change while it is
 in use. Configure directedness on the manager with `with_digraph()`, as with
 raw slices; this is also required for graphs with loops. Coloring is supplied
@@ -333,6 +335,7 @@ per call. Search kernels do not perform additional validation.
 | `SparseGraph` | `canonaut::structs` | Sparse adjacency lists; bulk edge/arc constructors |
 | `SparseCanonautManager` | `canonaut::structs` | Sparse canonicalization and automorphism groups |
 | `ValidatedGraph` | `canonaut::structs` | Immutable raw adjacency view; validates once for repeated searches |
+| `GraphError` | `canonaut::structs` | Why `ValidatedGraph::try_new` rejected raw adjacency |
 | `Statistics` | `canonaut::structs` | Output: group size, orbit count, search tree stats |
 | `add_one_edge` | `canonaut::structs` | Add undirected edge to a raw flat adjacency bitmatrix |
 | `add_one_arc` | `canonaut::structs` | Add directed edge (arc) to a raw flat adjacency bitmatrix |
