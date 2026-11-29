@@ -98,3 +98,29 @@ void c_nauty_sparse_reference(
     SG_FREE(sg);
     SG_FREE(canon);
 }
+
+/*
+ * Sparse benchmark: wraps caller-owned CSR arrays without copying them, and
+ * reuses one canonical output graph across calls, as SparseCanonautManager
+ * reuses its buffers. Single-threaded use only.
+ */
+void c_nauty_sparse_canonize(
+    size_t *v, int *d, int *e, int n, size_t nde,
+    int *lab, int *ptn, int *orbits
+) {
+    static SG_DECL(canon);
+    DEFAULTOPTIONS_SPARSEGRAPH(opts);
+    opts.getcanon = TRUE;
+    statsblk stats;
+    sparsegraph sg;
+    SG_INIT(sg);
+    sg.nv = n;
+    sg.nde = nde;
+    sg.v = v;
+    sg.vlen = n;
+    sg.d = d;
+    sg.dlen = n;
+    sg.e = e;
+    sg.elen = nde;
+    sparsenauty(&sg, lab, ptn, orbits, &opts, &stats, &canon);
+}

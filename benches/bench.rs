@@ -4,13 +4,25 @@ use canonaut::{
         generate_paley_graph, generate_path_graph, generate_random_graph, generate_star_graph,
     },
     graph6::parse_graph6_file,
-    structs::{CanonautManager, ValidatedGraph},
+    structs::{
+        CanonautManager, SparseCanonautManager, SparseGraph, ValidatedGraph, ValidatedSparseGraph,
+    },
     utilities::words_needed,
 };
 use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
 use std::hint::black_box;
 
 unsafe extern "C" {
+    fn c_nauty_sparse_canonize(
+        offsets: *mut usize,
+        degrees: *mut i32,
+        neighbors: *mut i32,
+        vertex_count: i32,
+        directed_edge_count: usize,
+        labeling: *mut i32,
+        partition: *mut i32,
+        orbits: *mut i32,
+    );
     fn c_nauty_dense_canonize(
         graph: *mut u64,
         labeling: *mut i32,
@@ -456,6 +468,128 @@ fn bench_hard(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// Edges of a dense adjacency matrix, each once with `v < w`.
+fn dense_edges(adjacency: &[usize], vertex_count: usize) -> Vec<(usize, usize)> {
+    let words_per_vertex = words_needed(vertex_count);
+    let bits = usize::BITS as usize;
+    let mut edges = Vec::new();
+    for v in 0..vertex_count {
+        for w in v + 1..vertex_count {
+            let word = adjacency[v * words_per_vertex + w / bits];
+            if word >> (bits - 1 - w % bits) & 1 == 1 {
+                edges.push((v, w));
+            }
+        }
+    }
+    edges
+}
+
+/// A random simple graph with `vertex_count * degree / 2` edges.
+fn random_sparse_edges(vertex_count: usize, degree: usize, seed: u64) -> Vec<(usize, usize)> {
+    use rand::{Rng, SeedableRng, rngs::SmallRng};
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let mut edges = std::collections::BTreeSet::new();
+    while edges.len() < vertex_count * degree / 2 {
+        let (v, w) = (
+            rng.random_range(0..vertex_count),
+            rng.random_range(0..vertex_count),
+        );
+        if v != w {
+            edges.insert((v.min(w), v.max(w)));
+        }
+    }
+    edges.into_iter().collect()
+}
+
+/// Sparse canonization against C `sparsenauty` on identical CSR input.
+/// `canonaut` validates and copies the input on every call;
+/// `canonaut-validated` validates once ([`ValidatedSparseGraph`]); `nauty`
+/// reads the caller's arrays directly. All three reuse their buffers.
+fn bench_sparse(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("sparse");
+    group.sample_size(10);
+    group.warm_up_time(std::time::Duration::from_secs(1));
+    group.sampling_mode(SamplingMode::Flat);
+
+    type Edges = Vec<(usize, usize)>;
+    let mut instances: Vec<(&str, usize, Edges)> = Vec::new();
+    for vertex_count in [1000usize, 10000] {
+        let cycle = (0..vertex_count)
+            .map(|v| (v, (v + 1) % vertex_count))
+            .collect();
+        instances.push(("cycle", vertex_count, cycle));
+        instances.push((
+            "random-degree-8",
+            vertex_count,
+            random_sparse_edges(vertex_count, 8, 7),
+        ));
+    }
+    for side in [32usize, 100] {
+        let mut grid = Vec::new();
+        for v in 0..side * side {
+            if v % side + 1 < side {
+                grid.push((v, v + 1));
+            }
+            if v + side < side * side {
+                grid.push((v, v + side));
+            }
+        }
+        instances.push(("grid", side * side, grid));
+    }
+    instances.push(("cfi", 200, dense_edges(&generate_cfi_graph(20, false), 200)));
+    for prime_order in [101usize, 401] {
+        let paley = dense_edges(&generate_paley_graph(prime_order), prime_order);
+        instances.push(("paley", prime_order, paley));
+    }
+
+    for (label, vertex_count, edges) in instances {
+        let graph = SparseGraph::from_edges(vertex_count, &edges);
+        group.bench_with_input(
+            BenchmarkId::new(format!("canonaut/{label}"), vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = SparseCanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize_graph(black_box(&graph)));
+            },
+        );
+        let validated = ValidatedSparseGraph::new(&graph);
+        group.bench_with_input(
+            BenchmarkId::new(format!("canonaut-validated/{label}"), vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut manager = SparseCanonautManager::new(vertex_count).with_canonization();
+                bencher.iter(|| manager.canonize_validated(black_box(&validated)));
+            },
+        );
+        let mut offsets: Vec<usize> = (0..vertex_count).map(|v| graph.edge_indices[v]).collect();
+        let mut degrees: Vec<i32> = (0..vertex_count)
+            .map(|v| graph.vertex_out_degrees[v] as i32)
+            .collect();
+        let mut neighbors: Vec<i32> = graph.adjacency_list.iter().map(|&w| w as i32).collect();
+        group.bench_with_input(
+            BenchmarkId::new(format!("nauty/{label}"), vertex_count),
+            &vertex_count,
+            |bencher, _| {
+                let mut buffers = CNautyBuffers::new(vertex_count, 0);
+                bencher.iter(|| unsafe {
+                    c_nauty_sparse_canonize(
+                        offsets.as_mut_ptr(),
+                        degrees.as_mut_ptr(),
+                        neighbors.as_mut_ptr(),
+                        vertex_count as i32,
+                        graph.number_of_directed_edges,
+                        buffers.labeling.as_mut_ptr(),
+                        buffers.partition.as_mut_ptr(),
+                        buffers.orbits.as_mut_ptr(),
+                    )
+                });
+            },
+        );
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_complete,
@@ -467,5 +601,6 @@ criterion_group!(
     bench_scaling,
     bench_hard,
     bench_input_validation,
+    bench_sparse,
 );
 criterion_main!(benches);

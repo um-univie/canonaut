@@ -58,6 +58,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   searches, as `ValidatedGraph` does for dense input.
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
+- A `sparse` benchmark group comparing against C `sparsenauty` on identical
+  CSR input. Search trees match C's node for node; per-call validation is
+  linear, and automorphism checks use marks as C does. Measurements are in
+  `repro/sparse_review.md`.
 
 #### Groups and canonicalization API
 
