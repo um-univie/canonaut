@@ -440,3 +440,66 @@ fn canonical_keys_identify_isomorphism_classes() {
     let mut enabled = CanonautManager::new(3).with_canonization();
     assert_eq!(enabled.canonical_key(&path), manager.canonical_key(&path));
 }
+
+#[test]
+fn builder_digraph_mode_survives_dense_graph_calls() {
+    // DenseGraph entry points pick digraph mode from the graph. They used to
+    // overwrite the builder's `with_digraph` setting, so a later raw-adjacency
+    // call on a directed path searched it as undirected and accepted the
+    // reversal 0 <-> 2 as an automorphism.
+    use canonaut::structs::{DenseGraph, add_one_arc};
+    let mut arcs = vec![0usize; 3];
+    add_one_arc(&mut arcs, 0, 1, 1);
+    add_one_arc(&mut arcs, 1, 2, 1);
+    let mut undirected = DenseGraph::new(3);
+    undirected.add_edge(0, 1);
+    undirected.add_edge(1, 2);
+
+    let mut fresh = CanonautManager::new(3).with_digraph().with_canonization();
+    fresh.canonize(&arcs);
+    let expected = fresh.canonical_graph.clone();
+    assert_eq!(fresh.automorphism_group(&arcs, None).order(), Some(1));
+
+    let mut manager = CanonautManager::new(3).with_digraph().with_canonization();
+    for _ in 0..2 {
+        manager.canonize_graph(&undirected);
+        assert_eq!(manager.automorphism_group(&arcs, None).order(), Some(1));
+        manager.automorphism_group_of_graph(&undirected);
+        manager.canonize(&arcs);
+        assert_eq!(manager.statistics().group_size1, 1.0);
+        assert_eq!(manager.canonical_graph, expected);
+        let _ = manager.canonical_key(&undirected);
+        manager.canonize_with_colors(&arcs, &[0, 0, 0]);
+        assert_eq!(manager.statistics().group_size1, 1.0);
+    }
+}
+
+#[test]
+fn keys_separate_undirected_graphs_from_symmetric_digraphs_with_loops() {
+    // Loops force digraph search mode for both graphs. The key must still
+    // record that one graph is undirected and the other directed, as it does
+    // without loops.
+    use canonaut::structs::DenseGraph;
+    for with_loop in [false, true] {
+        let mut undirected = DenseGraph::new(2);
+        undirected.add_edge(0, 1);
+        let mut directed = DenseGraph::new_directed(2);
+        directed.add_arc(0, 1);
+        directed.add_arc(1, 0);
+        if with_loop {
+            undirected.add_edge(0, 0);
+            directed.add_arc(0, 0);
+        }
+        let mut manager = CanonautManager::new(2);
+        assert!(
+            !manager.is_isomorphic(&undirected, &directed),
+            "loop: {with_loop}"
+        );
+        assert_ne!(
+            manager.canonical_key(&undirected),
+            manager.canonical_key(&directed),
+            "loop: {with_loop}"
+        );
+        assert!(manager.is_isomorphic(&directed, &directed.clone()));
+    }
+}

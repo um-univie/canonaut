@@ -545,6 +545,11 @@ pub struct CanonautManager {
     options: CanonautOptions,
     statistics: Statistics,
     graph_context: GraphContext,
+    /// Digraph mode chosen with [`with_digraph`](Self::with_digraph). Raw
+    /// adjacency entry points use it; [`DenseGraph`] entry points use the
+    /// graph's own directedness. `options.digraph` is set per call from one
+    /// or the other, so neither leaks into later calls.
+    digraph: bool,
 }
 
 impl CanonautManager {
@@ -574,6 +579,7 @@ impl CanonautManager {
             options,
             statistics: Statistics::new(),
             graph_context,
+            digraph: false,
         }
     }
 
@@ -596,7 +602,7 @@ impl CanonautManager {
     /// Treats input graphs as digraphs: row `v`, bit `w` means the arc `v → w`.
     /// The adjacency matrix is not assumed to be symmetric.
     pub fn with_digraph(mut self) -> Self {
-        self.options.digraph = true;
+        self.digraph = true;
         self
     }
 
@@ -708,25 +714,33 @@ impl CanonautManager {
     /// Like [`canonize`](Self::canonize), using a previously validated immutable
     /// adjacency view. No input scan or dimension inference is repeated.
     pub fn canonize_validated(&mut self, graph: &ValidatedGraph<'_>) {
-        self.run(graph, None);
+        self.run(graph, None, self.digraph);
     }
 
     /// Like [`canonize_with_colors`](Self::canonize_with_colors), without
     /// revalidating the adjacency. `colors.len()` must equal the graph order.
     pub fn canonize_validated_with_colors(&mut self, graph: &ValidatedGraph<'_>, colors: &[u32]) {
-        self.run(graph, Some(colors));
+        self.run(graph, Some(colors), self.digraph);
     }
 
-    fn run(&mut self, graph: &ValidatedGraph<'_>, colors: Option<&[u32]>) {
-        self.run_observed(graph, colors, &mut ());
+    fn run(&mut self, graph: &ValidatedGraph<'_>, colors: Option<&[u32]>, digraph: bool) {
+        self.run_observed(graph, colors, digraph, &mut ());
+    }
+
+    /// Digraph mode for a [`DenseGraph`]: its own directedness, with loops
+    /// forcing digraph mode as nauty requires.
+    fn graph_digraph(graph: &DenseGraph) -> bool {
+        graph.is_directed() || graph.has_loops()
     }
 
     fn run_observed<O: AutomorphismObserver>(
         &mut self,
         graph: &ValidatedGraph<'_>,
         colors: Option<&[u32]>,
+        digraph: bool,
         observer: &mut O,
     ) {
+        self.options.digraph = digraph;
         // Dimensions and padding were checked at the public input boundary.
         let number_of_vertices = graph.number_of_vertices;
         let words_per_vertex = graph.words_per_vertex;
@@ -809,8 +823,12 @@ impl CanonautManager {
             graph.words_per_vertex as usize, validated.words_per_vertex,
             "DenseGraph row stride does not match the vertex count"
         );
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.run_observed(&validated, graph.colors(), &mut on_generator);
+        self.run_observed(
+            &validated,
+            graph.colors(),
+            Self::graph_digraph(graph),
+            &mut on_generator,
+        );
     }
 
     /// Like [`canonize_validated`](Self::canonize_validated) or, with
@@ -823,7 +841,7 @@ impl CanonautManager {
         colors: Option<&[u32]>,
         mut on_generator: impl FnMut(&[u32]),
     ) {
-        self.run_observed(graph, colors, &mut on_generator);
+        self.run_observed(graph, colors, self.digraph, &mut on_generator);
     }
 
     /// The full automorphism group of `graph`, optionally restricted to
@@ -856,7 +874,7 @@ impl CanonautManager {
             }
             None => ValidatedGraph::new(graph),
         };
-        self.group_of(&validated, colors)
+        self.group_of(&validated, colors, self.digraph)
     }
 
     /// Like [`automorphism_group`](Self::automorphism_group) for a
@@ -868,11 +886,15 @@ impl CanonautManager {
             graph.words_per_vertex as usize, validated.words_per_vertex,
             "DenseGraph row stride does not match the vertex count"
         );
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.group_of(&validated, graph.colors())
+        self.group_of(&validated, graph.colors(), Self::graph_digraph(graph))
     }
 
-    fn group_of(&mut self, graph: &ValidatedGraph<'_>, colors: Option<&[u32]>) -> PermutationGroup {
+    fn group_of(
+        &mut self,
+        graph: &ValidatedGraph<'_>,
+        colors: Option<&[u32]>,
+        digraph: bool,
+    ) -> PermutationGroup {
         struct Collect {
             generators: Vec<Vec<u32>>,
             levels: Vec<(u32, u32, usize)>,
@@ -890,7 +912,7 @@ impl CanonautManager {
             generators: Vec::new(),
             levels: Vec::new(),
         };
-        self.run_observed(graph, colors, &mut collect);
+        self.run_observed(graph, colors, digraph, &mut collect);
         let n = graph.number_of_vertices;
         if collect.generators.is_empty() {
             return PermutationGroup::from_generators(n, &[]);
@@ -915,8 +937,7 @@ impl CanonautManager {
             graph.words_per_vertex as usize, validated.words_per_vertex,
             "DenseGraph row stride does not match the vertex count"
         );
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.run(&validated, graph.colors());
+        self.run(&validated, graph.colors(), Self::graph_digraph(graph));
     }
 
     /// Like [`canonize_graph`](Self::canonize_graph), but with `colors` passed
@@ -930,8 +951,7 @@ impl CanonautManager {
             graph.words_per_vertex as usize, validated.words_per_vertex,
             "DenseGraph row stride does not match the vertex count"
         );
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.run(&validated, Some(colors));
+        self.run(&validated, Some(colors), Self::graph_digraph(graph));
     }
 
     /// Like [`canonize`](Self::canonize), but with a vertex coloring (partition).
@@ -963,7 +983,7 @@ impl CanonautManager {
 /// exactly when they are isomorphic, as directed or undirected graphs and
 /// respecting vertex colours.
 ///
-/// The key holds the order, the directedness the search used, the canonical
+/// The key holds the order, whether the graph is directed, the canonical
 /// adjacency matrix and the colour of each vertex in canonical order. Colour
 /// values are fixed labels: an uncoloured graph has the same key as the same
 /// graph with every vertex coloured `0`. Keys implement [`Hash`] and [`Ord`],
@@ -984,7 +1004,8 @@ impl CanonicalKey {
         self.number_of_vertices
     }
 
-    /// Whether the graph was canonized as a digraph (directed, or with loops).
+    /// Whether the graph is directed ([`DenseGraph::is_directed`]). Loops are
+    /// part of the adjacency, so they need no separate flag.
     pub fn is_directed(&self) -> bool {
         self.directed
     }
@@ -1036,7 +1057,7 @@ impl CanonautManager {
         };
         CanonicalKey {
             number_of_vertices: n,
-            directed: self.options.digraph,
+            directed: graph.is_directed(),
             colors,
             adjacency: self.canonical_graph[..n * words_needed(n)].to_vec(),
         }
@@ -1063,10 +1084,7 @@ impl CanonautManager {
     /// ```
     pub fn is_isomorphic(&mut self, first: &DenseGraph, second: &DenseGraph) -> bool {
         let n = first.number_of_vertices();
-        if n != second.number_of_vertices()
-            || (first.is_directed() || first.has_loops())
-                != (second.is_directed() || second.has_loops())
-        {
+        if n != second.number_of_vertices() || first.is_directed() != second.is_directed() {
             return false;
         }
         let edges = |graph: &DenseGraph| -> u64 {
@@ -1143,6 +1161,7 @@ mod first_path_group_tests {
                     manager.run_observed(
                         &validated,
                         (coloring > 0).then_some(&colors[..]),
+                        false,
                         &mut collect,
                     );
                     if collect.generators.is_empty() {
@@ -1181,7 +1200,12 @@ mod first_path_group_tests {
                 generators: Vec::new(),
                 levels: Vec::new(),
             };
-            manager.run_observed(&ValidatedGraph::with_order(&graph, n), None, &mut collect);
+            manager.run_observed(
+                &ValidatedGraph::with_order(&graph, n),
+                None,
+                false,
+                &mut collect,
+            );
             let fast = PermutationGroup::from_first_path(n, collect.generators, &collect.levels)
                 .unwrap_or_else(|_| panic!("chain rejected"));
             let stats = manager.statistics();

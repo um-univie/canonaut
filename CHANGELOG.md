@@ -108,6 +108,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `CanonautManager` built with `with_digraph` searched raw adjacency
+  (`canonize`, `canonize_with_colors`, the validated variants) as undirected
+  after any `DenseGraph` call on an undirected graph, which overwrote the
+  builder's setting. It could then report non-automorphisms of a digraph.
+  Each entry point now sets the mode itself.
 - `CanonautManager`, `SparseCanonautManager` and `GraphEnumerator` are now `Send` and
   `Sync`. An unused raw-pointer option field inherited from nauty's
   `extra_options` prevented moving them to another thread.
