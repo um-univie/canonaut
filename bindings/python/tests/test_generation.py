@@ -60,6 +60,31 @@ class TestEnumerateGraphs(unittest.TestCase):
         first = list(itertools.islice(canonaut.enumerate_graphs(9), 100))
         self.assertEqual(len(first), 100)
 
+    def test_threads_can_share_one_iterator(self):
+        # Waiting for the next graph releases the GIL; a second thread's
+        # next() used to fail with "Already borrowed" instead of waiting.
+        import threading
+
+        shared = canonaut.enumerate_graphs(8)
+        parts = [[] for _ in range(4)]
+        errors = []
+
+        def drain(out):
+            try:
+                out.extend(shared)
+            except Exception as error:  # noqa: BLE001 - reported below
+                errors.append(error)
+
+        threads = [threading.Thread(target=drain, args=(out,)) for out in parts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        graphs = [tuple(g) for out in parts for g in out]
+        self.assertEqual(len(graphs), 12346)
+        self.assertEqual(len(set(graphs)), 12346)
+
     def test_res_mod_parts_partition_the_output(self):
         whole = sorted(canonaut.enumerate_graphs(7, canonical=True, graph6=True))
         parts = sorted(

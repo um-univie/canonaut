@@ -393,8 +393,9 @@ enum Item {
 /// bounded number of graphs ahead; dropping the iterator stops it.
 #[pyclass]
 struct GraphIter {
-    // pyclass requires Sync; only the thread holding the GIL receives.
-    receiver: Option<Mutex<Receiver<Item>>>,
+    // pyclass requires Sync. Threads sharing the iterator take turns on the
+    // lock, which is waited for with the GIL released; `None` once finished.
+    receiver: Mutex<Option<Receiver<Item>>>,
     graph6: bool,
 }
 
@@ -404,17 +405,22 @@ impl GraphIter {
         slf
     }
 
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyObject>> {
-        let Some(receiver) = self.receiver.as_ref() else {
-            return Ok(None);
-        };
+    // `&self`: a `&mut self` borrow would be held while the GIL is released,
+    // so a second thread's call would fail with "Already borrowed".
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyObject>> {
         let received = py.allow_threads(|| {
-            receiver
+            let mut guard = self
+                .receiver
                 .lock()
-                .map_or(Err(std::sync::mpsc::RecvError), |receiver| receiver.recv())
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let item = guard.as_ref().and_then(|receiver| receiver.recv().ok());
+            if !matches!(item, Some(Item::Graph(_))) {
+                *guard = None;
+            }
+            item
         });
         match received {
-            Ok(Item::Graph(rows)) => {
+            Some(Item::Graph(rows)) => {
                 let n = rows.len();
                 if self.graph6 {
                     let mut graph = DenseGraph::new(n);
@@ -448,14 +454,8 @@ impl GraphIter {
                     Ok(Some(edges.into_pyobject(py)?.into_any().unbind()))
                 }
             }
-            Ok(Item::Failed(message)) => {
-                self.receiver = None;
-                Err(PyRuntimeError::new_err(message))
-            }
-            Err(_) => {
-                self.receiver = None;
-                Ok(None)
-            }
+            Some(Item::Failed(message)) => Err(PyRuntimeError::new_err(message)),
+            None => Ok(None),
         }
     }
 }
@@ -535,18 +535,32 @@ fn enumerate_graphs(
     )?;
     let (sender, receiver): (SyncSender<Item>, _) = sync_channel(1024);
     std::thread::spawn(move || {
-        let result = generator.generate(|graph| {
-            match sender.send(Item::Graph(graph.adjacency().to_vec())) {
-                Ok(()) => ControlFlow::Continue(()),
-                Err(_) => ControlFlow::Break(()),
+        // A panic would otherwise drop the sender, which the iterator cannot
+        // tell apart from the end of the output.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            generator.generate(
+                |graph| match sender.send(Item::Graph(graph.adjacency().to_vec())) {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(_) => ControlFlow::Break(()),
+                },
+            )
+        }));
+        let failure = match result {
+            Ok(Ok(_)) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(panic) => {
+                let detail = panic
+                    .downcast_ref::<&str>()
+                    .map(|message| message.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                format!("geng generation panicked: {detail}")
             }
-        });
-        if let Err(error) = result {
-            let _ = sender.send(Item::Failed(error.to_string()));
-        }
+        };
+        let _ = sender.send(Item::Failed(failure));
     });
     Ok(GraphIter {
-        receiver: Some(Mutex::new(receiver)),
+        receiver: Mutex::new(Some(receiver)),
         graph6,
     })
 }
