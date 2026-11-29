@@ -343,3 +343,44 @@ fn graph6_writer_roundtrips_and_rejects_invalid_graphs() {
         std::io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn per_node_subset_lists_are_charged_as_they_grow() {
+    // Trees and restricted classes build a subset list per node. Their
+    // worst case (every subset, about 1 MiB here) used to be charged up
+    // front, refusing requests whose lists stay far smaller: these trees
+    // need about 220 KiB.
+    let mut trees = EnumerateOptions::new(16);
+    trees.connected = true;
+    trees.max_edges = Some(15);
+    trees.table_memory_limit = 320 * 1024;
+    assert_eq!(
+        GraphEnumerator::new(trees.clone())
+            .unwrap()
+            .count()
+            .unwrap()
+            .graphs,
+        19_320 // OEIS A000055
+    );
+    // Too little for the lists the search reaches: the error comes from
+    // generation, not from construction.
+    trees.table_memory_limit = 4 * 1024;
+    let mut generator = GraphEnumerator::new(trees).unwrap();
+    assert!(matches!(
+        generator.count(),
+        Err(EnumerateError::TableMemoryLimit)
+    ));
+
+    // Triangle-free lists do reach the worst case, at the empty graph.
+    let mut triangle_free = EnumerateOptions::new(10);
+    triangle_free.triangle_free = true;
+    triangle_free.table_memory_limit = 32 * 1024;
+    assert_eq!(
+        GraphEnumerator::new(triangle_free)
+            .unwrap()
+            .count()
+            .unwrap()
+            .graphs,
+        12_172 // OEIS A006785
+    );
+}

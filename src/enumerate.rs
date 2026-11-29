@@ -291,6 +291,13 @@ pub struct EnumerateOptions {
     pub bipartite: bool,
     /// Maximum total bytes of subset, subset-orbit, and lookup table storage.
     /// Other working storage is O(order²). Defaults to 256 MiB.
+    ///
+    /// Unrestricted requests allocate their tables up front, so
+    /// [`GraphEnumerator::new`] fails if they do not fit. Trees and the restricted
+    /// classes build a subset list per node instead, which is charged as it
+    /// grows: such a request fails with [`EnumerateError::TableMemoryLimit`]
+    /// during generation, after earlier graphs were emitted, if its largest
+    /// lists do not fit.
     pub table_memory_limit: usize,
     /// Generate only part `res` of `modulus` disjoint parts (C geng's
     /// `res/mod`). The parts for `res` in `0..modulus` together give exactly
@@ -325,6 +332,8 @@ impl EnumerateOptions {
 pub enum EnumerateError {
     UnsupportedOrder(usize),
     InvalidBounds,
+    /// Subset storage would exceed [`EnumerateOptions::table_memory_limit`]. For
+    /// trees and restricted classes this can be returned during generation.
     TableMemoryLimit,
     AllocationFailed,
     CountOverflow,
@@ -450,6 +459,60 @@ impl SharedLevel {
     }
 }
 
+/// Bytes the per-node subset lists of one worker may still reserve.
+///
+/// Forest and class lists depend on the node, and their worst case (every
+/// subset of a near-empty graph) is rarely reached, so they are charged as
+/// they grow rather than up front. Capacity is charged, not length, and a
+/// list keeps its capacity across nodes, so the charge is the peak.
+struct ListBudget {
+    remaining: usize,
+}
+impl ListBudget {
+    /// Grows `list` to hold at least `needed` elements, doubling where the
+    /// budget allows but never past `cap`, the most the list can need. So
+    /// the up-front worst case of the shared tables always suffices.
+    #[cold]
+    #[inline(never)]
+    fn grow(
+        &mut self,
+        list: &mut Vec<usize>,
+        needed: usize,
+        cap: usize,
+    ) -> Result<(), EnumerateError> {
+        let word = size_of::<usize>();
+        let capacity = list.capacity();
+        if needed <= capacity {
+            return Ok(());
+        }
+        let affordable = capacity.saturating_add(self.remaining / word);
+        if needed > affordable {
+            return Err(EnumerateError::TableMemoryLimit);
+        }
+        let target = needed
+            .max(capacity.saturating_mul(2).max(16).min(cap))
+            .min(affordable);
+        list.try_reserve_exact(target - list.len())
+            .map_err(|_| EnumerateError::AllocationFailed)?;
+        let charged = (list.capacity() - capacity).saturating_mul(word);
+        self.remaining = self.remaining.saturating_sub(charged);
+        Ok(())
+    }
+    #[inline]
+    fn reserve(
+        &mut self,
+        list: &mut Vec<usize>,
+        needed: usize,
+        cap: usize,
+    ) -> Result<(), EnumerateError> {
+        if needed > list.capacity() {
+            self.grow(list, needed, cap)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Mutable subset-orbit state for one parent order, owned by a single worker.
 #[derive(Default)]
 struct LevelState {
@@ -496,7 +559,13 @@ impl LevelState {
         // Rigid and refinement-rejected candidates never need subset orbits.
         self.initialized = false;
     }
-    fn prepare_sets(&mut self, graph: &[usize], (lower, upper): (usize, usize), mode: Subsets) {
+    fn prepare_sets(
+        &mut self,
+        graph: &[usize],
+        (lower, upper): (usize, usize),
+        mode: Subsets,
+        budget: &mut ListBudget,
+    ) -> Result<(), EnumerateError> {
         // Build only the subsets without a conflicting pair of vertices.
         let mut conflicts = [0; MAX_ORDER];
         match mode {
@@ -518,14 +587,25 @@ impl LevelState {
             Subsets::Classes(classes) => classes.conflicts(graph, &mut conflicts),
             Subsets::All => unreachable!("shared subsets are not rebuilt"),
         }
+        let cap = usize::try_from(subset_count(graph.len(), upper)).unwrap_or(usize::MAX);
         let sets = &mut self.node_sets;
         sets.clear();
+        budget.reserve(sets, 1, cap)?;
         sets.push(0);
-        for (v, &conflict) in conflicts.iter().enumerate().take(graph.len()) {
+        let n = graph.len();
+        for (v, &conflict) in conflicts.iter().enumerate().take(n) {
+            // A set extended by v can still gain the vertices after v. One
+            // that cannot reach `lower` that way is never kept, and neither
+            // is anything built from it, so it is not built.
+            let smallest = (lower + v).saturating_sub(n);
             let count = sets.len();
             for i in 0..count {
                 let subset = sets[i];
-                if subset & conflict == 0 && (subset.count_ones() as usize) < upper {
+                let size = subset.count_ones() as usize;
+                if subset & conflict == 0 && size < upper && size >= smallest {
+                    if sets.len() == sets.capacity() {
+                        budget.grow(sets, sets.len() + 1, cap)?;
+                    }
                     sets.push(subset | (1usize << v));
                 }
             }
@@ -545,6 +625,7 @@ impl LevelState {
             }
             let scratch = &mut self.scratch;
             scratch.clear();
+            budget.reserve(scratch, starts[MAX_ORDER + 1], cap)?;
             scratch.resize(starts[MAX_ORDER + 1], 0);
             for &set in sets.iter() {
                 let k = set.count_ones() as usize;
@@ -557,10 +638,15 @@ impl LevelState {
         } else {
             sets.retain(|s| s.count_ones() as usize >= lower);
         }
+        budget.reserve(&mut self.parents, sets.len(), cap)?;
+        if self.parents.len() < sets.len() {
+            self.parents.resize(sets.len(), 0);
+        }
         self.lo = 0;
         self.hi = sets.len();
         self.lower = lower;
         self.initialized = false;
+        Ok(())
     }
 }
 fn root(parents: &mut [usize], mut i: usize) -> usize {
@@ -579,13 +665,16 @@ struct Orbits<'a> {
     /// Degrees of the node with (order, min_degree), used to skip subsets
     /// that `extend` will reject anyway. `None` processes every subset.
     rules: Option<(&'a [usize], usize, usize)>,
+    budget: &'a mut ListBudget,
 }
 impl Orbits<'_> {
-    fn prepare(&mut self, graph: &[usize], bounds: (usize, usize)) {
+    fn prepare(&mut self, graph: &[usize], bounds: (usize, usize)) -> Result<(), EnumerateError> {
         if self.mode.per_node() {
-            self.state.prepare_sets(graph, bounds, self.mode);
+            self.state
+                .prepare_sets(graph, bounds, self.mode, self.budget)
         } else {
             self.state.prepare(self.shared, bounds);
+            Ok(())
         }
     }
 }
@@ -850,7 +939,7 @@ impl Search {
         {
             return Ok(None);
         }
-        orbits.prepare(graph, bounds);
+        orbits.prepare(graph, bounds)?;
         if cells == n {
             return Ok(Some(true));
         }
@@ -974,6 +1063,8 @@ struct Engine {
     connected_complement: bool,
     /// Bytes of required and optional tables allocated by this engine.
     table_bytes: u128,
+    /// Bytes a worker's per-node subset lists may reserve (see `ListBudget`).
+    list_budget: usize,
 }
 impl Engine {
     #[allow(clippy::too_many_arguments)]
@@ -1017,7 +1108,19 @@ impl Engine {
         }
         let mut levels = Vec::new();
         let mut table_bytes = 0;
-        if feasible {
+        let mut list_budget = 0;
+        if feasible && subsets.per_node() {
+            // One level state per parent order; the lists are charged as
+            // they grow. Every level's fixed part is m + 2 words, as below.
+            let word = size_of::<usize>() as u128;
+            let fixed: u128 = (1..n).map(|m| (m + 2) as u128 * word).sum();
+            if fixed > table_memory_limit as u128 {
+                return Err(EnumerateError::TableMemoryLimit);
+            }
+            levels.resize_with(n, SharedLevel::default);
+            table_bytes = fixed;
+            list_budget = table_memory_limit - fixed as usize;
+        } else if feasible {
             let word = size_of::<usize>() as u128;
             let bytes: u128 = (1..n)
                 .map(|m| (2 * subset_count(m, max_degree) + (m + 2) as u128) * word)
@@ -1028,22 +1131,16 @@ impl Engine {
             // Index levels by the parent order; level zero is never searched.
             levels.push(SharedLevel::default());
             for m in 1..n {
-                levels.push(if subsets.per_node() {
-                    SharedLevel::default()
-                } else {
-                    SharedLevel::new(m, max_degree)?
-                });
+                levels.push(SharedLevel::new(m, max_degree)?);
             }
             table_bytes = bytes;
-            if !subsets.per_node() {
-                let mut budget =
-                    (table_memory_limit as u128 - bytes).min(INVERSE_TABLE_BUDGET as u128) as usize;
-                let before = budget;
-                for (m, level) in levels.iter_mut().enumerate().skip(1) {
-                    level.add_inverse(m, &mut budget);
-                }
-                table_bytes += (before - budget) as u128;
+            let mut budget =
+                (table_memory_limit as u128 - bytes).min(INVERSE_TABLE_BUDGET as u128) as usize;
+            let before = budget;
+            for (m, level) in levels.iter_mut().enumerate().skip(1) {
+                level.add_inverse(m, &mut budget);
             }
+            table_bytes += (before - budget) as u128;
         }
         Ok(Self {
             order: n,
@@ -1062,6 +1159,7 @@ impl Engine {
             complement: RangeInclusive::new(1, 0),
             connected_complement: false,
             table_bytes,
+            list_budget,
         })
     }
     // geng's xbnds: every later extension must preserve the maximum-degree
@@ -1150,6 +1248,7 @@ struct Worker {
     levels: Vec<LevelState>,
     search: Search,
     complement: Graph,
+    budget: ListBudget,
 }
 impl Worker {
     fn new(engine: &Engine) -> Result<Self, EnumerateError> {
@@ -1157,8 +1256,9 @@ impl Worker {
         if engine.feasible {
             levels.push(LevelState::default());
             for m in 1..engine.order {
+                // Per-node lists grow as needed, within `engine.list_budget`.
                 let count = if engine.per_node {
-                    subset_count(m, engine.max_degree) as usize
+                    0
                 } else {
                     engine.levels[m].sets.len()
                 };
@@ -1169,6 +1269,9 @@ impl Worker {
             levels,
             search: Search::new(engine.order),
             complement: [0; MAX_ORDER],
+            budget: ListBudget {
+                remaining: engine.list_budget,
+            },
         })
     }
     fn bounds(
@@ -1197,7 +1300,7 @@ impl Worker {
         };
         let graph = [0; MAX_ORDER];
         if engine.per_node {
-            self.levels[1].prepare_sets(&graph[..1], bounds, engine.subsets);
+            self.levels[1].prepare_sets(&graph[..1], bounds, engine.subsets, &mut self.budget)?;
         }
         self.extend(engine, &graph, &[0; MAX_ORDER], 1, 0, true, bounds, out)
     }
@@ -1553,6 +1656,7 @@ impl Worker {
                 state: &mut self.levels[n + 1],
                 mode: engine.subsets,
                 rules: Some((&child_degrees[..n + 1], engine.order, engine.min_degree)),
+                budget: &mut self.budget,
             };
             let accepted = self.search.accept_intermediate(
                 &child[..n + 1],
@@ -1763,6 +1867,13 @@ impl GraphEnumerator {
         complement.direct = RangeInclusive::new(1, 0);
         complement.complement = low..=high;
         complement.connected_complement = true;
+        let mut direct = direct;
+        if let Some(direct) = &mut direct {
+            // Per-node lists grow during generation, after both engines'
+            // fixed tables exist, so they share what those leave.
+            let left = (limit as u128).saturating_sub(direct.table_bytes + complement.table_bytes);
+            direct.list_budget = direct.list_budget.min(left as usize);
+        }
         let complement = finish(complement)?;
         let ((engine, worker), second) = match direct {
             Some(direct) => (finish(direct)?, Some(complement)),
@@ -2074,6 +2185,12 @@ fn count_classes(cell: usize, planes: &[usize], classes: &mut Graph, spare: &mut
 mod tests {
     use super::*;
 
+    fn unlimited() -> ListBudget {
+        ListBudget {
+            remaining: usize::MAX,
+        }
+    }
+
     #[test]
     fn inverse_lookup_respects_budget_and_matches_rank_fallback() {
         for tree in [false, true] {
@@ -2259,7 +2376,9 @@ mod tests {
                 graph[u] |= bit(v);
                 graph[v] |= bit(u);
             }
-            level.prepare_sets(&graph, (lower, upper), Subsets::Forest);
+            level
+                .prepare_sets(&graph, (lower, upper), Subsets::Forest, &mut unlimited())
+                .unwrap();
             // A forest extension has no cycle iff its component count falls
             // by exactly the number of added edges minus one.
             let before = component_count(&graph);
@@ -2297,6 +2416,7 @@ mod tests {
                 state: &mut level,
                 mode: Subsets::Forest,
                 rules: None,
+                budget: &mut unlimited(),
             }
             .automorphism(&permutation);
             for i in 0..level.node_sets.len() {
@@ -2360,7 +2480,14 @@ mod tests {
                     continue;
                 }
                 let (lower, upper) = (1, 4);
-                level.prepare_sets(&graph, (lower, upper), Subsets::Classes(classes));
+                level
+                    .prepare_sets(
+                        &graph,
+                        (lower, upper),
+                        Subsets::Classes(classes),
+                        &mut unlimited(),
+                    )
+                    .unwrap();
                 let mut expected: Vec<_> = (0usize..1 << n)
                     .filter(|&subset| {
                         let size = subset.count_ones() as usize;
@@ -2441,6 +2568,7 @@ mod tests {
             state: &mut level,
             mode: Subsets::All,
             rules: None,
+            budget: &mut unlimited(),
         };
         // A cycle and a transposition generate S_n: each cardinality must
         // become exactly one subset orbit, including the high bits.

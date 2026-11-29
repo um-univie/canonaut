@@ -14,7 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inclusive edge/degree bounds, connectedness, count-only mode, graph6 output,
   and optional canonical labels. Subset-table allocations have a configurable
   budget; orders are limited to one machine word. Sparse6 is not yet
-  supported.
+  supported. Trees and the restricted classes build their subset lists per
+  node and charge the budget as the lists grow, so they can fail with
+  `TableMemoryLimit` during generation rather than when constructed.
 - Dense requests are generated through complements: when the degree bounds
   are symmetric under d -> n - 1 - d (including no degree bounds), classes
   with more than half of the possible edges are emitted as complements of
