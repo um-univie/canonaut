@@ -249,3 +249,105 @@ fn symmetric_families_distance_prepass_and_loops() {
         compare(&graph, true, None, &mut manager);
     }
 }
+
+/// Larger graphs reach refinement paths the small corpora above do not:
+/// cells big enough for the counting sort and position tracking, splitters
+/// that hit most of a cell or only a few vertices, repeated reuse of one
+/// manager at the same order, and digraphs with loops.
+#[test]
+fn larger_sparse_families_match_sparse_c_reference() {
+    let mut seed = 7u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for schreier in [false, true] {
+        let mut manager = SparseCanonautManager::new(1).with_canonization();
+        let mut digraphs = SparseCanonautManager::new(1)
+            .with_canonization()
+            .with_digraph();
+        if schreier {
+            manager = manager.with_schreier();
+            digraphs = digraphs.with_schreier();
+        }
+        for &(n, degree) in &[(150, 3), (300, 4), (300, 8), (600, 3), (1000, 5)] {
+            for trial in 0..3 {
+                // Random graphs with about n * degree / 2 edges.
+                let mut pairs = std::collections::BTreeSet::new();
+                while pairs.len() < n * degree / 2 {
+                    let (v, w) = ((next() % n as u64) as usize, (next() % n as u64) as usize);
+                    if v != w {
+                        pairs.insert((v.min(w), v.max(w)));
+                    }
+                }
+                let pairs: Vec<_> = pairs.into_iter().collect();
+                let graph = SparseGraph::from_edges(n, &pairs);
+                compare(&graph, false, None, &mut manager);
+                let colors: Vec<_> = (0..n as u32).map(|v| (v * 13 + trial) % 4).collect();
+                compare(&graph, false, Some(&colors), &mut manager);
+                // Random arcs, a few of them loops.
+                let mut arcs = std::collections::BTreeSet::new();
+                while arcs.len() < n * degree / 2 {
+                    let v = (next() % n as u64) as usize;
+                    let w = if next() % 50 == 0 {
+                        v
+                    } else {
+                        (next() % n as u64) as usize
+                    };
+                    arcs.insert((v, w));
+                }
+                let arcs: Vec<_> = arcs.into_iter().collect();
+                compare(&SparseGraph::from_arcs(n, &arcs), true, None, &mut digraphs);
+            }
+        }
+        // Vertex-transitive and highly regular families: unit partitions
+        // that split late, the distance prepass, and many equal counts.
+        for n in [200, 1000] {
+            let cycle: Vec<_> = (0..n).map(|v| (v, (v + 1) % n)).collect();
+            compare(
+                &SparseGraph::from_edges(n, &cycle),
+                false,
+                None,
+                &mut manager,
+            );
+            // Disjoint cycles of length 5.
+            let cycles: Vec<_> = (0..n).map(|v| (v, v - v % 5 + (v % 5 + 1) % 5)).collect();
+            compare(
+                &SparseGraph::from_edges(n, &cycles),
+                false,
+                None,
+                &mut manager,
+            );
+        }
+        for k in [10, 31] {
+            let mut grid = Vec::new();
+            for r in 0..k {
+                for c in 0..k {
+                    let v = r * k + c;
+                    if c + 1 < k {
+                        grid.push((v, v + 1));
+                    }
+                    if r + 1 < k {
+                        grid.push((v, v + k));
+                    }
+                }
+            }
+            compare(
+                &SparseGraph::from_edges(k * k, &grid),
+                false,
+                None,
+                &mut manager,
+            );
+        }
+        for (dense, n) in [
+            (generate_paley_graph(101), 101),
+            (generate_hadamard_graph(32), 64),
+            (generate_cfi_graph(20, false), 200),
+            (generate_cfi_graph(12, true), 120),
+        ] {
+            compare(&from_dense(&dense, n), false, None, &mut manager);
+        }
+    }
+}

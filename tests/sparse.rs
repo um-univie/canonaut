@@ -421,3 +421,102 @@ fn directed_validation_needs_a_digraph_manager() {
 fn undirected_validation_rejects_arcs() {
     ValidatedSparseGraph::new(&SparseGraph::from_arcs(2, &[(0, 1)]));
 }
+
+/// Small enough for Miri, which checks the refinement's unchecked indexing:
+/// the distance prepass, position-tracking and scanning splits, the counting
+/// sort, colours, and digraphs with loops. Relabelling must not change the
+/// canonical graph or the group order.
+#[test]
+fn refinement_paths_are_relabelling_invariant() {
+    let mut seed = 2468u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // (order, edges or arcs, directed)
+    type Case = (usize, Vec<(usize, usize)>, bool);
+    let mut graphs: Vec<Case> = Vec::new();
+    // A cycle and a 6 × 6 grid reach the distance prepass.
+    graphs.push((40, (0..40).map(|v| (v, (v + 1) % 40)).collect(), false));
+    let mut grid = Vec::new();
+    for v in 0..36 {
+        if v % 6 < 5 {
+            grid.push((v, v + 1));
+        }
+        if v < 30 {
+            grid.push((v, v + 6));
+        }
+    }
+    graphs.push((36, grid, false));
+    // Random graphs: root cells above the counting sort's threshold, and
+    // splitters hitting few or most of a cell.
+    for (n, edges) in [(48, 90), (60, 240)] {
+        let mut pairs = std::collections::BTreeSet::new();
+        while pairs.len() < edges {
+            let (v, w) = ((next() % n) as usize, (next() % n) as usize);
+            if v != w {
+                pairs.insert((v.min(w), v.max(w)));
+            }
+        }
+        graphs.push((n as usize, pairs.into_iter().collect(), false));
+    }
+    let mut arcs = std::collections::BTreeSet::new();
+    while arcs.len() < 80 {
+        let v = (next() % 30) as usize;
+        let w = if next() % 10 == 0 {
+            v
+        } else {
+            (next() % 30) as usize
+        };
+        arcs.insert((v, w));
+    }
+    graphs.push((30, arcs.into_iter().collect(), true));
+    for (n, pairs, directed) in graphs {
+        let build = |relabel: &[usize]| {
+            let mapped: Vec<_> = pairs
+                .iter()
+                .map(|&(v, w)| (relabel[v], relabel[w]))
+                .collect();
+            if directed {
+                SparseGraph::from_arcs(n, &mapped)
+            } else {
+                SparseGraph::from_edges(n, &mapped)
+            }
+        };
+        let identity: Vec<_> = (0..n).collect();
+        let mut shuffled = identity.clone();
+        for i in (1..n).rev() {
+            shuffled.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        let mut manager = SparseCanonautManager::new(n).with_canonization();
+        if directed {
+            manager = manager.with_digraph();
+        }
+        let colors: Vec<u32> = (0..n as u32).map(|v| u32::from(v % 7 == 0)).collect();
+        let mut shuffled_colors = vec![0; n];
+        for v in 0..n {
+            shuffled_colors[shuffled[v]] = colors[v];
+        }
+        for colored in [false, true] {
+            let mut run = |graph: &SparseGraph, colors: &[u32]| {
+                if colored {
+                    manager.canonize_graph_with_colors(graph, colors);
+                } else {
+                    manager.canonize_graph(graph);
+                }
+                (
+                    manager.canonical_graph.clone(),
+                    manager.statistics().group_size1,
+                    manager.statistics().group_size2,
+                )
+            };
+            let (first, size1, size2) = run(&build(&identity), &colors);
+            let (second, other1, other2) = run(&build(&shuffled), &shuffled_colors);
+            assert_eq!(first.adjacency_list, second.adjacency_list, "n={n}");
+            assert_eq!(first.vertex_out_degrees, second.vertex_out_degrees);
+            assert_eq!((size1, size2), (other1, other2));
+        }
+    }
+}

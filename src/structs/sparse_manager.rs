@@ -4,7 +4,7 @@ use crate::{
     consts::ALGORITHM_INFINITY,
     refine::GraphContext,
     search::{AutomorphismObserver, canonicalize_observed},
-    sparse::{DISPATCH_SPARSE, adjacencies, neighbors},
+    sparse::{DISPATCH_SPARSE, adjacencies},
     structs::{SparseGraph, Statistics, manager::CanonautOptions},
     utilities::words_needed,
 };
@@ -310,7 +310,6 @@ impl SparseCanonautManager {
             Some(graph) => &graph.packed,
             None => &self.input,
         };
-        let edges = input.len() - (n + 1);
         self.options.digraph = self.directed || loops;
         self.options.invariant_procedure = if self.options.digraph {
             Some(adjacencies)
@@ -363,44 +362,13 @@ impl SparseCanonautManager {
             observer,
         );
         if self.options.get_canonical && self.statistics.error_status_code == 0 {
-            let output = &mut self.canonical_graph;
-            output.number_of_vertices = n as u32;
-            output.number_of_directed_edges = edges;
-            output.edge_indices.resize(n, 0);
-            output.vertex_out_degrees.resize(n, 0);
-            output.adjacency_list.resize(edges, 0);
-            output.weights = None;
-            let mut next = 0;
-            for v in 0..n {
-                let degree = self.canonical[v + 1] - self.canonical[v];
-                output.edge_indices[v] = next;
-                output.vertex_out_degrees[v] = degree as u32;
-                next += degree;
-            }
-            if self.directed {
-                for v in 0..n {
-                    let start = output.edge_indices[v];
-                    let row = &mut output.adjacency_list
-                        [start..start + neighbors(&self.canonical, v).len()];
-                    for (slot, &w) in row.iter_mut().zip(neighbors(&self.canonical, v)) {
-                        *slot = w as u32;
-                    }
-                    row.sort_unstable();
-                }
-            } else {
-                // Undirected rows are symmetric, so row w lists every v whose
-                // row holds w. Appending v in increasing order fills each row
-                // already sorted, in O(n + e) rather than a sort per row.
-                let fill = &mut self.validation_order;
-                fill.clear();
-                fill.extend_from_slice(&output.edge_indices);
-                for v in 0..n {
-                    for &w in neighbors(&self.canonical, v) {
-                        output.adjacency_list[fill[w]] = v as u32;
-                        fill[w] += 1;
-                    }
-                }
-            }
+            crate::sparse::export_canonical(
+                &self.canonical,
+                n,
+                self.directed,
+                &mut self.canonical_graph,
+                &mut self.validation_order,
+            );
         }
     }
 }
@@ -429,8 +397,12 @@ fn pack(
         "sparse vertex arrays are shorter than the vertex count"
     );
     // Validate metadata before allocating according to untrusted edge counts.
+    // Rows laid out in vertex order (the usual case) are checked for overlap
+    // in that order; only otherwise are the non-empty rows sorted by start.
     scratch.clear();
     let mut edges = 0usize;
+    let mut in_order = true;
+    let mut end = 0;
     for v in 0..n {
         let degree = graph.vertex_out_degrees[v] as usize;
         edges = edges
@@ -440,27 +412,31 @@ fn pack(
             continue;
         } // nauty permits unused offsets here.
         let start = graph.edge_indices[v];
-        let end = start
+        let row_end = start
             .checked_add(degree)
             .expect("sparse row range overflow");
         assert!(
-            end <= graph.adjacency_list.len(),
+            row_end <= graph.adjacency_list.len(),
             "sparse row is outside adjacency storage"
         );
+        in_order &= start >= end;
+        end = row_end;
         scratch.push(v);
     }
     assert_eq!(
         edges, graph.number_of_directed_edges,
         "sparse edge count does not match degrees"
     );
-    scratch.sort_unstable_by_key(|&v| graph.edge_indices[v]);
-    let mut end = 0;
-    for &v in scratch.iter() {
-        assert!(
-            graph.edge_indices[v] >= end,
-            "sparse adjacency rows overlap"
-        );
-        end = graph.edge_indices[v] + graph.vertex_out_degrees[v] as usize;
+    if !in_order {
+        scratch.sort_unstable_by_key(|&v| graph.edge_indices[v]);
+        let mut end = 0;
+        for &v in scratch.iter() {
+            assert!(
+                graph.edge_indices[v] >= end,
+                "sparse adjacency rows overlap"
+            );
+            end = graph.edge_indices[v] + graph.vertex_out_degrees[v] as usize;
+        }
     }
     let total = (n + 1)
         .checked_add(edges)
@@ -469,32 +445,38 @@ fn pack(
     let mut next = n + 1;
     let mut has_loops = false;
     packed[0] = next;
+    let limit = n as u32;
     for v in 0..n {
         let degree = graph.vertex_out_degrees[v] as usize;
         if degree != 0 {
             let start = graph.edge_indices[v];
-            for &w in &graph.adjacency_list[start..start + degree] {
-                assert!(
-                    (w as usize) < n,
-                    "sparse neighbor is outside the vertex range"
-                );
-                packed[next] = w as usize;
-                has_loops |= w as usize == v;
-                next += 1;
+            let source = &graph.adjacency_list[start..start + degree];
+            let target = &mut packed[next..next + degree];
+            // One branch-free pass: every neighbour in range, the row
+            // strictly increasing (sorted, no repeats), and whether it holds
+            // v itself. `least` is the smallest value the next entry may take.
+            let (mut outside, mut unsorted, mut has_loop) = (false, false, false);
+            let mut least = 0u32;
+            for (slot, &w) in target.iter_mut().zip(source) {
+                *slot = w as usize;
+                outside |= w >= limit;
+                has_loop |= w as usize == v;
+                unsorted |= w < least;
+                least = w.wrapping_add(1);
             }
+            // A wrapped `least` only follows w = u32::MAX, already outside.
+            assert!(!outside, "sparse neighbor is outside the vertex range");
+            has_loops |= has_loop;
+            if unsorted {
+                target.sort_unstable();
+                assert!(
+                    target.windows(2).all(|w| w[0] != w[1]),
+                    "duplicate sparse neighbor"
+                );
+            }
+            next += degree;
         }
         packed[v + 1] = next;
-        let row_start = packed[v];
-        let row = &mut packed[row_start..next];
-        // Rows are usually already sorted; strictly increasing also
-        // rules out repeated neighbours without a sort.
-        if !row.windows(2).all(|w| w[0] < w[1]) {
-            row.sort_unstable();
-            assert!(
-                row.windows(2).all(|w| w[0] != w[1]),
-                "duplicate sparse neighbor"
-            );
-        }
     }
     if !directed {
         // Visiting v in increasing order, v must be the next unread entry
@@ -503,14 +485,26 @@ fn pack(
         let cursor = &mut *scratch;
         cursor.clear();
         cursor.extend_from_slice(&packed[..n]);
+        let packed = &packed[..];
         for v in 0..n {
-            for &w in neighbors(packed, v) {
-                let position = cursor[w];
+            for index in packed[v]..packed[v + 1] {
+                // SAFETY: the offsets above are nondecreasing from n + 1 to
+                // packed.len(), so `index` is in bounds; every entry w < n
+                // was checked above, so cursor[w] and packed[w + 1] are too;
+                // and position < packed[w + 1] <= packed.len() is checked
+                // before packed[position] is read.
+                let symmetric = unsafe {
+                    let w = *packed.get_unchecked(index);
+                    let position = *cursor.get_unchecked(w);
+                    let ok = position < *packed.get_unchecked(w + 1)
+                        && *packed.get_unchecked(position) == v;
+                    *cursor.get_unchecked_mut(w) = position + 1;
+                    ok
+                };
                 assert!(
-                    position < packed[w + 1] && packed[position] == v,
+                    symmetric,
                     "undirected sparse adjacency must be symmetric; use with_digraph for arcs"
                 );
-                cursor[w] = position + 1;
             }
         }
     }
