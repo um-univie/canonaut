@@ -1234,6 +1234,7 @@ fn processnode<O: AutomorphismObserver>(
                     context.digraph,
                     context.words_per_vertex,
                     context.number_of_vertices,
+                    graph_context,
                 )
             {
                 node_outcome = 1;

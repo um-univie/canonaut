@@ -81,12 +81,15 @@ fn warmed_sparse_colored_directed_and_changing_orders_do_not_allocate() {
         manager.canonize_graph_with_colors(&small, &colors);
         manager.canonize_graph(&empty);
     }
+    let validated = canonaut::structs::ValidatedSparseGraph::new_directed(&large);
+    manager.canonize_validated(&validated);
     REQUESTS.with(|n| n.set(0));
     TRACK.with(|track| track.set(true));
     for _ in 0..10 {
         manager.canonize_graph(&large);
         manager.canonize_graph_with_colors(&small, &colors);
         manager.canonize_graph(&empty);
+        manager.canonize_validated(&validated);
     }
     TRACK.with(|track| track.set(false));
     assert_eq!(REQUESTS.with(Cell::get), 0);

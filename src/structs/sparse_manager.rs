@@ -9,6 +9,70 @@ use crate::{
     utilities::words_needed,
 };
 
+/// A [`SparseGraph`] checked and packed once, for repeated searches.
+///
+/// [`SparseCanonautManager::canonize_graph`] validates and copies its input
+/// on every call, in O(n + e). Canonizing the same graph again, for example
+/// under several colourings, can skip that with
+/// [`canonize_validated`](SparseCanonautManager::canonize_validated). This
+/// owns a copy, so later changes to the source graph do not affect it.
+///
+/// ```
+/// use canonaut::structs::{SparseCanonautManager, SparseGraph, ValidatedSparseGraph};
+/// let cycle = SparseGraph::from_edges(6, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]);
+/// let validated = ValidatedSparseGraph::new(&cycle);
+/// let mut manager = SparseCanonautManager::new(6);
+/// manager.canonize_validated(&validated);
+/// assert_eq!(manager.statistics().group_size1, 12.0);
+/// manager.canonize_validated_with_colors(&validated, &[1, 0, 0, 0, 0, 0]);
+/// assert_eq!(manager.statistics().group_size1, 2.0);
+/// ```
+#[derive(Clone, Debug)]
+pub struct ValidatedSparseGraph {
+    packed: Vec<usize>,
+    number_of_vertices: usize,
+    has_loops: bool,
+    symmetric: bool,
+}
+
+impl ValidatedSparseGraph {
+    /// Validates an undirected graph: as [`SparseCanonautManager::canonize_graph`]
+    /// without [`with_digraph`](SparseCanonautManager::with_digraph), so the
+    /// adjacency must be symmetric. Usable with either kind of manager.
+    ///
+    /// # Panics
+    /// On the inputs `canonize_graph` rejects.
+    pub fn new(graph: &SparseGraph) -> Self {
+        Self::build(graph, false)
+    }
+
+    /// Validates a directed graph, for a manager built with
+    /// [`with_digraph`](SparseCanonautManager::with_digraph) only.
+    ///
+    /// # Panics
+    /// On the inputs `canonize_graph` rejects in digraph mode.
+    pub fn new_directed(graph: &SparseGraph) -> Self {
+        Self::build(graph, true)
+    }
+
+    fn build(graph: &SparseGraph, directed: bool) -> Self {
+        let mut packed = Vec::new();
+        let mut scratch = Vec::new();
+        let has_loops = pack(graph, directed, &mut packed, &mut scratch);
+        Self {
+            packed,
+            number_of_vertices: graph.number_of_vertices as usize,
+            has_loops,
+            symmetric: !directed,
+        }
+    }
+
+    /// The number of vertices.
+    pub fn number_of_vertices(&self) -> usize {
+        self.number_of_vertices
+    }
+}
+
 /// Canonicalizes sparse graphs without allocating a dense adjacency matrix.
 ///
 /// Input and canonical output storage are O(n + e). Working buffers retain
@@ -166,96 +230,31 @@ impl SparseCanonautManager {
         self.run_observed(graph, colors, &mut on_generator);
     }
 
-    fn pack(&mut self, graph: &SparseGraph) -> bool {
-        let n = graph.number_of_vertices as usize;
-        assert!(
-            n <= (ALGORITHM_INFINITY - 2) as usize,
-            "graph order exceeds the supported limit"
-        );
-        assert!(
-            graph.weights.is_none(),
-            "weighted sparse graphs are not supported"
-        );
-        assert!(
-            graph.edge_indices.len() >= n && graph.vertex_out_degrees.len() >= n,
-            "sparse vertex arrays are shorter than the vertex count"
-        );
-        // Validate metadata before allocating according to untrusted edge counts.
-        self.validation_order.clear();
-        let mut edges = 0usize;
-        for v in 0..n {
-            let degree = graph.vertex_out_degrees[v] as usize;
-            edges = edges
-                .checked_add(degree)
-                .expect("sparse edge count overflow");
-            if degree == 0 {
-                continue;
-            } // nauty permits unused offsets here.
-            let start = graph.edge_indices[v];
-            let end = start
-                .checked_add(degree)
-                .expect("sparse row range overflow");
-            assert!(
-                end <= graph.adjacency_list.len(),
-                "sparse row is outside adjacency storage"
-            );
-            self.validation_order.push(v);
-        }
-        assert_eq!(
-            edges, graph.number_of_directed_edges,
-            "sparse edge count does not match degrees"
-        );
-        self.validation_order
-            .sort_unstable_by_key(|&v| graph.edge_indices[v]);
-        let mut end = 0;
-        for &v in &self.validation_order {
-            assert!(
-                graph.edge_indices[v] >= end,
-                "sparse adjacency rows overlap"
-            );
-            end = graph.edge_indices[v] + graph.vertex_out_degrees[v] as usize;
-        }
-        let total = (n + 1)
-            .checked_add(edges)
-            .expect("sparse storage size overflow");
-        self.input.resize(total, 0);
-        let mut next = n + 1;
-        let mut has_loops = false;
-        self.input[0] = next;
-        for v in 0..n {
-            let degree = graph.vertex_out_degrees[v] as usize;
-            if degree != 0 {
-                let start = graph.edge_indices[v];
-                for &w in &graph.adjacency_list[start..start + degree] {
-                    assert!(
-                        (w as usize) < n,
-                        "sparse neighbor is outside the vertex range"
-                    );
-                    self.input[next] = w as usize;
-                    has_loops |= w as usize == v;
-                    next += 1;
-                }
-            }
-            self.input[v + 1] = next;
-            let row_start = self.input[v];
-            let row = &mut self.input[row_start..next];
-            row.sort_unstable();
-            assert!(
-                row.windows(2).all(|w| w[0] != w[1]),
-                "duplicate sparse neighbor"
-            );
-        }
-        if !self.directed {
-            for v in 0..n {
-                for &w in neighbors(&self.input, v) {
-                    assert!(
-                        neighbors(&self.input, w).binary_search(&v).is_ok(),
-                        "undirected sparse adjacency must be symmetric; use with_digraph for arcs"
-                    );
-                }
-            }
-        }
-        has_loops
+    /// Like [`canonize_graph`](Self::canonize_graph) for a graph validated
+    /// once with [`ValidatedSparseGraph`]: no input scan or copy is repeated.
+    ///
+    /// # Panics
+    /// If the graph was validated with [`ValidatedSparseGraph::new_directed`]
+    /// and this manager is not in digraph mode.
+    pub fn canonize_validated(&mut self, graph: &ValidatedSparseGraph) {
+        self.run_validated(graph, None, &mut ());
+    }
+
+    /// Like [`canonize_graph_with_colors`](Self::canonize_graph_with_colors)
+    /// for a [`ValidatedSparseGraph`]. `colors.len()` must equal the order.
+    pub fn canonize_validated_with_colors(&mut self, graph: &ValidatedSparseGraph, colors: &[u32]) {
+        self.run_validated(graph, Some(colors), &mut ());
+    }
+
+    /// Like [`canonize_graph_with_generators`](Self::canonize_graph_with_generators)
+    /// for a [`ValidatedSparseGraph`].
+    pub fn canonize_validated_with_generators(
+        &mut self,
+        graph: &ValidatedSparseGraph,
+        colors: Option<&[u32]>,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        self.run_validated(graph, colors, &mut on_generator);
     }
 
     fn run(&mut self, graph: &SparseGraph, colors: Option<&[u32]>) {
@@ -272,7 +271,46 @@ impl SparseCanonautManager {
         if let Some(colors) = colors {
             assert_eq!(colors.len(), n, "colors.len() must equal the vertex count");
         }
-        let loops = self.pack(graph);
+        let loops = pack(
+            graph,
+            self.directed,
+            &mut self.input,
+            &mut self.validation_order,
+        );
+        self.search(None, n, loops, colors, observer);
+    }
+
+    fn run_validated<O: AutomorphismObserver>(
+        &mut self,
+        graph: &ValidatedSparseGraph,
+        colors: Option<&[u32]>,
+        observer: &mut O,
+    ) {
+        assert!(
+            graph.symmetric || self.directed,
+            "graph was validated as directed; use with_digraph"
+        );
+        let n = graph.number_of_vertices;
+        if let Some(colors) = colors {
+            assert_eq!(colors.len(), n, "colors.len() must equal the vertex count");
+        }
+        self.search(Some(graph), n, graph.has_loops, colors, observer);
+    }
+
+    /// Searches `graph`'s packed form, or `self.input` when `None`.
+    fn search<O: AutomorphismObserver>(
+        &mut self,
+        graph: Option<&ValidatedSparseGraph>,
+        n: usize,
+        loops: bool,
+        colors: Option<&[u32]>,
+        observer: &mut O,
+    ) {
+        let input: &[usize] = match graph {
+            Some(graph) => &graph.packed,
+            None => &self.input,
+        };
+        let edges = input.len() - (n + 1);
         self.options.digraph = self.directed || loops;
         self.options.invariant_procedure = if self.options.digraph {
             Some(adjacencies)
@@ -302,7 +340,7 @@ impl SparseCanonautManager {
             }
         }
         if self.options.get_canonical {
-            self.canonical.resize(self.input.len(), 0);
+            self.canonical.resize(input.len(), 0);
         }
         let canonical = if self.options.get_canonical {
             Some(self.canonical.as_mut_slice())
@@ -310,7 +348,7 @@ impl SparseCanonautManager {
             None
         };
         canonicalize_observed::<true, O>(
-            &self.input,
+            input,
             &mut self.labeling,
             &mut self.partition,
             None,
@@ -327,24 +365,154 @@ impl SparseCanonautManager {
         if self.options.get_canonical && self.statistics.error_status_code == 0 {
             let output = &mut self.canonical_graph;
             output.number_of_vertices = n as u32;
-            output.number_of_directed_edges = graph.number_of_directed_edges;
+            output.number_of_directed_edges = edges;
             output.edge_indices.resize(n, 0);
             output.vertex_out_degrees.resize(n, 0);
-            output
-                .adjacency_list
-                .resize(graph.number_of_directed_edges, 0);
+            output.adjacency_list.resize(edges, 0);
             output.weights = None;
             let mut next = 0;
             for v in 0..n {
-                let row = neighbors(&self.canonical, v);
+                let degree = self.canonical[v + 1] - self.canonical[v];
                 output.edge_indices[v] = next;
-                output.vertex_out_degrees[v] = row.len() as u32;
-                for &w in row {
-                    output.adjacency_list[next] = w as u32;
-                    next += 1;
+                output.vertex_out_degrees[v] = degree as u32;
+                next += degree;
+            }
+            if self.directed {
+                for v in 0..n {
+                    let start = output.edge_indices[v];
+                    let row = &mut output.adjacency_list
+                        [start..start + neighbors(&self.canonical, v).len()];
+                    for (slot, &w) in row.iter_mut().zip(neighbors(&self.canonical, v)) {
+                        *slot = w as u32;
+                    }
+                    row.sort_unstable();
                 }
-                output.adjacency_list[output.edge_indices[v]..next].sort_unstable();
+            } else {
+                // Undirected rows are symmetric, so row w lists every v whose
+                // row holds w. Appending v in increasing order fills each row
+                // already sorted, in O(n + e) rather than a sort per row.
+                let fill = &mut self.validation_order;
+                fill.clear();
+                fill.extend_from_slice(&output.edge_indices);
+                for v in 0..n {
+                    for &w in neighbors(&self.canonical, v) {
+                        output.adjacency_list[fill[w]] = v as u32;
+                        fill[w] += 1;
+                    }
+                }
             }
         }
     }
+}
+
+/// Checks `graph` and writes its packed form (n + 1 row offsets, then
+/// neighbours, rows sorted) to `packed`; `scratch` is a reusable buffer.
+/// Returns whether the graph has a loop. Panics on invalid input, as
+/// documented on [`SparseCanonautManager::canonize_graph`].
+fn pack(
+    graph: &SparseGraph,
+    directed: bool,
+    packed: &mut Vec<usize>,
+    scratch: &mut Vec<usize>,
+) -> bool {
+    let n = graph.number_of_vertices as usize;
+    assert!(
+        n <= (ALGORITHM_INFINITY - 2) as usize,
+        "graph order exceeds the supported limit"
+    );
+    assert!(
+        graph.weights.is_none(),
+        "weighted sparse graphs are not supported"
+    );
+    assert!(
+        graph.edge_indices.len() >= n && graph.vertex_out_degrees.len() >= n,
+        "sparse vertex arrays are shorter than the vertex count"
+    );
+    // Validate metadata before allocating according to untrusted edge counts.
+    scratch.clear();
+    let mut edges = 0usize;
+    for v in 0..n {
+        let degree = graph.vertex_out_degrees[v] as usize;
+        edges = edges
+            .checked_add(degree)
+            .expect("sparse edge count overflow");
+        if degree == 0 {
+            continue;
+        } // nauty permits unused offsets here.
+        let start = graph.edge_indices[v];
+        let end = start
+            .checked_add(degree)
+            .expect("sparse row range overflow");
+        assert!(
+            end <= graph.adjacency_list.len(),
+            "sparse row is outside adjacency storage"
+        );
+        scratch.push(v);
+    }
+    assert_eq!(
+        edges, graph.number_of_directed_edges,
+        "sparse edge count does not match degrees"
+    );
+    scratch.sort_unstable_by_key(|&v| graph.edge_indices[v]);
+    let mut end = 0;
+    for &v in scratch.iter() {
+        assert!(
+            graph.edge_indices[v] >= end,
+            "sparse adjacency rows overlap"
+        );
+        end = graph.edge_indices[v] + graph.vertex_out_degrees[v] as usize;
+    }
+    let total = (n + 1)
+        .checked_add(edges)
+        .expect("sparse storage size overflow");
+    packed.resize(total, 0);
+    let mut next = n + 1;
+    let mut has_loops = false;
+    packed[0] = next;
+    for v in 0..n {
+        let degree = graph.vertex_out_degrees[v] as usize;
+        if degree != 0 {
+            let start = graph.edge_indices[v];
+            for &w in &graph.adjacency_list[start..start + degree] {
+                assert!(
+                    (w as usize) < n,
+                    "sparse neighbor is outside the vertex range"
+                );
+                packed[next] = w as usize;
+                has_loops |= w as usize == v;
+                next += 1;
+            }
+        }
+        packed[v + 1] = next;
+        let row_start = packed[v];
+        let row = &mut packed[row_start..next];
+        // Rows are usually already sorted; strictly increasing also
+        // rules out repeated neighbours without a sort.
+        if !row.windows(2).all(|w| w[0] < w[1]) {
+            row.sort_unstable();
+            assert!(
+                row.windows(2).all(|w| w[0] != w[1]),
+                "duplicate sparse neighbor"
+            );
+        }
+    }
+    if !directed {
+        // Visiting v in increasing order, v must be the next unread entry
+        // of each sorted neighbour row; every row must then be used up.
+        // O(n + e), with the rows' cursors in the validation buffer.
+        let cursor = &mut *scratch;
+        cursor.clear();
+        cursor.extend_from_slice(&packed[..n]);
+        for v in 0..n {
+            for &w in neighbors(packed, v) {
+                let position = cursor[w];
+                assert!(
+                    position < packed[w + 1] && packed[position] == v,
+                    "undirected sparse adjacency must be symmetric; use with_digraph for arcs"
+                );
+                cursor[w] = position + 1;
+            }
+        }
+    }
+    has_loops
 }

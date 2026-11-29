@@ -32,10 +32,14 @@ pub(crate) fn prepare_workspace(context: &mut GraphContext, n: usize) {
         .checked_mul(6)
         .and_then(|v| v.checked_add(1))
         .expect("sparse workspace size overflow");
-    context.dense_workspace.resize(len, 0);
-    // Array boundaries change with n. Reset marks once per search, retaining
-    // capacity; generations avoid O(n) clearing at each refinement node.
-    context.dense_workspace.fill(0);
+    // Array boundaries change with n, so stale entries could then read as
+    // current marks: clear once. With the same n, marks from earlier calls
+    // are below the current generation and the other arrays are written
+    // before they are read, so repeated calls skip the O(n) clear.
+    if context.dense_workspace.len() != len {
+        context.dense_workspace.clear();
+        context.dense_workspace.resize(len, 0);
+    }
 }
 
 struct WorkQueue<'a> {
@@ -127,18 +131,35 @@ pub(crate) fn neighbors(graph: &[usize], v: usize) -> &[usize] {
     &graph[graph[v]..graph[v + 1]]
 }
 
-fn is_automorphism(graph: &[usize], p: &[u32], digraph: bool, _m: u32, n: u32) -> bool {
-    for i in 0..n as usize {
-        if p[i] as usize == i && !digraph {
+// nauty's isautom_sg: mark the images of i's neighbours, then check that
+// p(i)'s row is exactly the marked set. Rows hold no repeated neighbour, so
+// equal lengths make that a bijection. O(n + e), as in C.
+fn is_automorphism(
+    graph: &[usize],
+    p: &[u32],
+    digraph: bool,
+    _m: u32,
+    n: u32,
+    context: &mut GraphContext,
+) -> bool {
+    let n = n as usize;
+    let mut work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
+    for i in 0..n {
+        let pi = p[i] as usize;
+        if pi == i && !digraph {
             continue;
         }
         let row = neighbors(graph, i);
-        let image = neighbors(graph, p[i] as usize);
-        if row.len() != image.len()
-            || row
-                .iter()
-                .any(|&v| image.binary_search(&(p[v] as usize)).is_err())
-        {
+        let image = neighbors(graph, pi);
+        if row.len() != image.len() {
+            return false;
+        }
+        work.reset_marks();
+        let epoch = *work.epoch;
+        for &v in row {
+            work.marks[p[v] as usize] = epoch;
+        }
+        if image.iter().any(|&w| work.marks[w] != epoch) {
             return false;
         }
     }

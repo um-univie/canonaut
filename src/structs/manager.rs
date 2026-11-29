@@ -270,7 +270,7 @@ impl AlgorithmContext {
 #[repr(C)]
 #[allow(dead_code)]
 pub(crate) struct DispatchVec {
-    pub is_automorphism: Option<fn(&[usize], &[u32], bool, u32, u32) -> bool>,
+    pub is_automorphism: Option<fn(&[usize], &[u32], bool, u32, u32, &mut GraphContext) -> bool>,
     pub test_canonical_labeling:
         Option<fn(&[usize], &[usize], &mut [u32], &mut u32, u32, u32, &mut GraphContext) -> i32>,
     pub update_canonical_graph:

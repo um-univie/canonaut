@@ -52,6 +52,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constructors, coloring, directed graphs and loops, automorphism callbacks,
   optional Schreier pruning, and reusable O(n + e) graph storage. The dense
   API is unchanged; sparse canonical representatives can differ from dense.
+- `ValidatedSparseGraph` with `canonize_validated`,
+  `canonize_validated_with_colors` and `canonize_validated_with_generators`
+  on `SparseCanonautManager`: check and pack a graph once for repeated
+  searches, as `ValidatedGraph` does for dense input.
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
 

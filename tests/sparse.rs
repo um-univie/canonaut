@@ -1,4 +1,6 @@
-use canonaut::structs::{BitSetOpsMSB0, CanonautManager, SparseCanonautManager, SparseGraph};
+use canonaut::structs::{
+    BitSetOpsMSB0, CanonautManager, SparseCanonautManager, SparseGraph, ValidatedSparseGraph,
+};
 use canonaut::utilities::words_needed;
 use std::cell::RefCell;
 
@@ -341,4 +343,81 @@ fn large_sparse_graph_does_not_require_a_dense_matrix() {
     manager.canonize_graph_with_colors(&graph, &colors);
     assert_eq!(manager.canonical_graph, graph);
     assert_eq!(manager.statistics().number_of_orbits, n as u32);
+}
+
+#[test]
+fn validated_graphs_give_the_same_results_as_raw_calls() {
+    // Every 5-vertex graph and a sample of 4-vertex digraphs with loops,
+    // uncoloured and coloured, against a manager that validates each call.
+    let mut graphs = Vec::new();
+    let pairs: Vec<_> = (0..5)
+        .flat_map(|v| (v + 1..5).map(move |w| (v, w)))
+        .collect();
+    for mask in 0u32..1 << pairs.len() {
+        let edges: Vec<_> = (0..pairs.len())
+            .filter(|&i| mask >> i & 1 == 1)
+            .map(|i| pairs[i])
+            .collect();
+        graphs.push((SparseGraph::from_edges(5, &edges), false));
+    }
+    let arcs: Vec<_> = (0..4).flat_map(|v| (0..4).map(move |w| (v, w))).collect();
+    for mask in (0u32..1 << arcs.len()).step_by(97) {
+        let chosen: Vec<_> = (0..arcs.len())
+            .filter(|&i| mask >> i & 1 == 1)
+            .map(|i| arcs[i])
+            .collect();
+        graphs.push((SparseGraph::from_arcs(4, &chosen), true));
+    }
+    for (graph, directed) in &graphs {
+        let n = graph.number_of_vertices as usize;
+        let colors: Vec<u32> = (0..n as u32).map(|v| v % 2).collect();
+        let validated = if *directed {
+            ValidatedSparseGraph::new_directed(graph)
+        } else {
+            ValidatedSparseGraph::new(graph)
+        };
+        assert_eq!(validated.number_of_vertices(), n);
+        let fresh = || {
+            let manager = SparseCanonautManager::new(n).with_canonization();
+            if *directed {
+                manager.with_digraph()
+            } else {
+                manager
+            }
+        };
+        let (mut raw, mut checked) = (fresh(), fresh());
+        for coloring in [None, Some(&colors[..])] {
+            let mut raw_generators = Vec::new();
+            let mut checked_generators = Vec::new();
+            raw.canonize_graph_with_generators(graph, coloring, |p| {
+                raw_generators.push(p.to_vec())
+            });
+            checked.canonize_validated_with_generators(&validated, coloring, |p| {
+                checked_generators.push(p.to_vec())
+            });
+            assert_eq!(raw_generators, checked_generators);
+            assert_eq!(raw.labeling(), checked.labeling());
+            assert_eq!(raw.orbits(), checked.orbits());
+            assert_eq!(raw.canonical_graph, checked.canonical_graph);
+        }
+        raw.canonize_graph_with_colors(graph, &colors);
+        checked.canonize_validated_with_colors(&validated, &colors);
+        assert_eq!(raw.canonical_graph, checked.canonical_graph);
+        raw.canonize_graph(graph);
+        checked.canonize_validated(&validated);
+        assert_eq!(raw.canonical_graph, checked.canonical_graph);
+    }
+}
+
+#[test]
+#[should_panic(expected = "validated as directed")]
+fn directed_validation_needs_a_digraph_manager() {
+    let arcs = SparseGraph::from_arcs(2, &[(0, 1)]);
+    SparseCanonautManager::new(2).canonize_validated(&ValidatedSparseGraph::new_directed(&arcs));
+}
+
+#[test]
+#[should_panic(expected = "must be symmetric")]
+fn undirected_validation_rejects_arcs() {
+    ValidatedSparseGraph::new(&SparseGraph::from_arcs(2, &[(0, 1)]));
 }

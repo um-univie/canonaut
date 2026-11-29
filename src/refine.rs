@@ -8,7 +8,7 @@ use crate::utilities::{cleanup, mash, words_needed};
 
 pub static DISPATCH_GRAPH: DispatchVec = {
     DispatchVec {
-        is_automorphism: Some(is_automorphism),
+        is_automorphism: Some(is_automorphism_dispatch),
         test_canonical_labeling: Some(test_canonical_labeling),
         update_canonical_graph: Some(updatecan),
         refine: Some(refine),
@@ -65,6 +65,25 @@ impl GraphContext {
             self.dense_workspace.resize(2 * 500 * words_per_vertex, 0);
         }
     }
+}
+
+/// Dispatch entry: dense checks need no scratch.
+#[inline]
+fn is_automorphism_dispatch(
+    graph: &[usize],
+    permutation: &[u32],
+    is_directed_graph: bool,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    _context: &mut GraphContext,
+) -> bool {
+    is_automorphism(
+        graph,
+        permutation,
+        is_directed_graph,
+        words_per_vertex,
+        number_of_vertices,
+    )
 }
 
 pub fn is_automorphism(
