@@ -1,6 +1,6 @@
 use crate::bit_ops::{W, WMASK, WSHIFT};
 use crate::search::canonicalize;
-use crate::simd_ops::{and_popcount, or_reduce_masked};
+use crate::simd_ops::{and_popcount, or_reduce_masked, popcount_often_zero};
 use crate::structs::BitSetOpsMSB0;
 use crate::structs::manager::*;
 use crate::support::permute_set;
@@ -840,7 +840,7 @@ pub fn refine1(
                                 *labeling.get_unchecked(scan_cursor as usize) as usize
                             )
                         };
-                    popcount_value = intersection_word.count_ones();
+                    popcount_value = popcount_often_zero(intersection_word);
                     max_count = popcount_value as i32;
                     min_count = max_count;
                     // SAFETY: scan_cursor < vertex_count.
@@ -861,7 +861,7 @@ pub fn refine1(
                                     *labeling.get_unchecked(scan_cursor as usize) as usize
                                 )
                             };
-                        popcount_value = intersection_word.count_ones();
+                        popcount_value = popcount_often_zero(intersection_word);
                         while min_count > popcount_value as i32 {
                             min_count -= 1;
                             // SAFETY: min_count in 0..=vertex_count.

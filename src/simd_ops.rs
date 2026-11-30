@@ -6,6 +6,34 @@
 //! target-cpu=native LLVM auto-vectorizes these — vcntq_u8 on aarch64 for
 //! and_popcount, 128-bit NEON AND/OR for the rest.
 
+/// Whether `count_ones` compiles to a bit trick rather than one instruction:
+/// x86 without POPCNT (the x86-64 baseline that plain builds and Python wheels
+/// target) and RISC-V without Zbb.
+const SOFTWARE_POPCOUNT: bool = cfg!(any(
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "popcnt")
+    ),
+    all(
+        any(target_arch = "riscv32", target_arch = "riscv64"),
+        not(target_feature = "zbb")
+    )
+));
+
+/// Population count of a word that is often zero.
+///
+/// Without a hardware popcount (baseline x86-64, RISC-V without Zbb),
+/// `count_ones` is a dozen-instruction bit trick, so an empty word is worth
+/// testing first, as nauty's `refine1` does.  With hardware popcount the
+/// test would only add a branch.
+#[inline(always)]
+pub(crate) fn popcount_often_zero(word: usize) -> u32 {
+    if SOFTWARE_POPCOUNT && word == 0 {
+        return 0;
+    }
+    word.count_ones()
+}
+
 /// Computes `sum_i popcount(left[i] & right[i])` over `word_count` words.
 ///
 /// Fast paths for word_count ≤ 4 are inlined.  For word_count > 4 the plain loop lets LLVM
@@ -13,7 +41,7 @@
 #[inline(always)]
 pub fn and_popcount(left: &[usize], right: &[usize], word_count: usize) -> u32 {
     match word_count {
-        1 => (left[0] & right[0]).count_ones(),
+        1 => popcount_often_zero(left[0] & right[0]),
         2 => (left[0] & right[0]).count_ones() + (left[1] & right[1]).count_ones(),
         3 => {
             (left[0] & right[0]).count_ones()
@@ -27,6 +55,20 @@ pub fn and_popcount(left: &[usize], right: &[usize], word_count: usize) -> u32 {
                 + (left[3] & right[3]).count_ones()
         }
         _ => {
+            // Without a hardware popcount, `count_ones` costs a dozen
+            // instructions per word.  Refinement mostly intersects rows with
+            // small cells, so many intersections are empty: test that first,
+            // as nauty's `setinter` skips empty words, but over the whole row
+            // so the counting loop below stays branch-free and vectorized.
+            if SOFTWARE_POPCOUNT
+                && left[..word_count]
+                    .iter()
+                    .zip(&right[..word_count])
+                    .fold(0, |any, (&l, &r)| any | (l & r))
+                    == 0
+            {
+                return 0;
+            }
             let mut popcount_sum = 0u32;
             for (&left_word, &right_word) in
                 left[..word_count].iter().zip(right[..word_count].iter())
