@@ -6,7 +6,6 @@
 //! need not be sorted until export. This keeps both input and output O(n + e), without changing the
 //! dense dispatch ABI or interpreting a Rust struct through a pointer cast.
 
-use crate::consts::ALGORITHM_INFINITY;
 use crate::refine::GraphContext;
 use crate::structs::{BitSetOpsMSB0, manager::DispatchVec};
 use crate::utilities::{cleanup, mash};
@@ -97,18 +96,67 @@ pub(crate) const DISPATCH_SPARSE: DispatchVec = DispatchVec {
 
 // Sparse-only scratch uses the existing graph-operation workspace. Keeping
 // GraphContext's layout unchanged avoids increasing dense managers' footprint.
-// A generation counter, two stamp bases and ten n-element arrays replace
+// A generation counter, two stamp bases and thirteen n-element arrays replace
 // nausparse's globals.
-const WORKSPACE_ARRAYS: usize = 10;
+//
+// The fields refinement reads together are interleaved, two words per
+// vertex and four per cell, so that a hot loop needs few base pointers.
+// With separate arrays the loops ran out of registers and reloaded their
+// pointers from the stack on every iteration. Hit counts stay a dense
+// array: a repeat hit touches nothing else.
+const WORKSPACE_ARRAYS: usize = 13;
+const VSTRIDE: usize = 2;
+const STRIDE: usize = 4;
+// Per vertex: its cell (stamped, see `cell_at`) and its position in lab
+// (refinement only; valid for the cells whose VALID is the current cell
+// base).
+const CELL: usize = 0;
+const POS: usize = 1;
+// Per cell start (refinement only): the cell's end, the first position of
+// its hit vertices (or their number), and the cell base when its vertices'
+// POS was last made current. A scan that reorders a cell leaves POS stale
+// until a move into the cell needs it (see `ensure_positions`). The fourth
+// word is spare.
+const END: usize = 0;
+const FILL: usize = 1;
+const VALID: usize = 2;
+
+// Field `f` of vertex `i`.
+macro_rules! vget {
+    ($s:expr, $i:expr, $f:expr) => {
+        at!($s, VSTRIDE * ($i) + $f)
+    };
+}
+macro_rules! vset {
+    ($s:expr, $i:expr, $f:expr, $v:expr) => {
+        put!($s, VSTRIDE * ($i) + $f, $v)
+    };
+}
+// Field `f` of cell `i`.
+macro_rules! get {
+    ($s:expr, $i:expr, $f:expr) => {
+        at!($s, STRIDE * ($i) + $f)
+    };
+}
+macro_rules! set {
+    ($s:expr, $i:expr, $f:expr, $v:expr) => {
+        put!($s, STRIDE * ($i) + $f, $v)
+    };
+}
+
+// Header words: the mark epoch, the cell and count stamp bases, and the
+// cell base and level of the partition the last refinement produced.
+const HEADER: usize = 5;
+
 pub(crate) fn prepare_workspace(context: &mut GraphContext, n: usize) {
     let len = n
         .checked_mul(WORKSPACE_ARRAYS)
-        .and_then(|v| v.checked_add(3))
+        .and_then(|v| v.checked_add(HEADER))
         .expect("sparse workspace size overflow");
     // Array boundaries change with n, so stale entries could then read as
     // current marks or cell indices: clear once. With the same n, marks and
     // cell indices from earlier calls are below the current generation or
-    // base, and the other arrays are written before they are read, so
+    // base, and the other fields are written before they are read, so
     // repeated calls skip the O(n) clear.
     if context.dense_workspace.len() != len {
         context.dense_workspace.clear();
@@ -124,8 +172,11 @@ impl WorkQueue<'_> {
     fn clear(&mut self) {
         self.len = 0;
     }
+    // Every queue holds distinct cells, cell starts or vertices, so at most
+    // n entries: its storage's length.
+    #[inline(always)]
     fn push(&mut self, value: usize) {
-        self.storage[self.len] = value;
+        put!(self.storage, self.len, value);
         self.len += 1;
     }
     fn pop(&mut self) -> Option<usize> {
@@ -156,112 +207,126 @@ impl std::ops::DerefMut for WorkQueue<'_> {
     }
 }
 
-/// Each vertex's cell: its start in lab (for refinement) or its index among
+/// Vertex `v`'s cell: its start in lab (for refinement) or its index among
 /// the non-singleton cells (for target selection), or n for a singleton.
 ///
-/// Entries are stored offset by a base that grows with every `advance`, so
-/// entries from earlier calls read as singletons. Only vertices in
-/// non-singleton cells need writing, not all n.
-struct CellIndex<'a> {
-    slots: &'a mut [usize],
-    base_slot: &'a mut usize,
-    base: usize,
-}
-impl CellIndex<'_> {
-    fn advance(&mut self) {
-        let n = self.slots.len();
-        let step = n + 1;
-        if *self.base_slot > usize::MAX - 2 * step {
-            self.slots.fill(0);
-            *self.base_slot = 0;
-        }
-        *self.base_slot += step;
-        self.base = *self.base_slot;
-    }
-    #[inline(always)]
-    fn get(&self, v: usize) -> usize {
-        let n = self.slots.len();
-        let cell = at!(self.slots, v).wrapping_sub(self.base);
-        if cell < n { cell } else { n }
-    }
-    #[inline(always)]
-    fn set(&mut self, v: usize, cell: usize) {
-        put!(self.slots, v, self.base + cell);
-    }
-    #[inline(always)]
-    fn single(&mut self, v: usize) {
-        // Every base is at least n + 1, so 0 is never current.
-        put!(self.slots, v, 0);
-    }
+/// Entries are stored offset by a base that grows with every
+/// `advance_cells`, so entries from earlier calls read as singletons. Only
+/// vertices in non-singleton cells need writing, not all n.
+#[inline(always)]
+fn cell_at(vertices: &[usize], v: usize, base: usize, n: usize) -> usize {
+    // Current entries are base + cell with cell < n; earlier ones are below
+    // base, since each base exceeds the last by n + 1; singletons hold 0.
+    let slot = vget!(vertices, v, CELL);
+    if slot >= base { slot - base } else { n }
 }
 
 struct SparseWorkspace<'a> {
-    cell_of: CellIndex<'a>,
-    active: WorkQueue<'a>,
-    hits: &'a mut [usize],
-    hit_cells: WorkQueue<'a>,
-    marks: &'a mut [usize],
-    // Hit counts from a non-singleton splitter, stored as count_base + count:
-    // entries below count_base are from earlier splitters and mean 0.
+    // VSTRIDE words per vertex: CELL, POS.
+    vertices: &'a mut [usize],
+    // Hit counts from a non-singleton splitter, stored as count_base +
+    // count: entries below count_base are from earlier splitters and mean 0.
     counts: &'a mut [usize],
-    count_base: &'a mut usize,
-    // Refinement only: pos is lab's inverse, cell_end[c] the end of the cell
-    // starting at c, cell_fill[c] the first position of its hit vertices,
-    // and touched the vertices a splitter cell reaches.
-    pos: &'a mut [usize],
-    cell_end: &'a mut [usize],
-    cell_fill: &'a mut [usize],
+    // STRIDE words per cell start: END, FILL, VALID.
+    cell_data: &'a mut [usize],
+    // Marks for automorphism and canonical-labeling tests, current when
+    // equal to the epoch. Dense, since those tests sweep them per row.
+    marks: &'a mut [usize],
+    hits: &'a mut [usize],
+    active: WorkQueue<'a>,
+    hit_cells: WorkQueue<'a>,
+    // The vertices a splitter cell reaches (refinement).
     touched: WorkQueue<'a>,
+    // Scratch for sorting a fragment (refinement).
+    buffer: &'a mut [usize],
     epoch: &'a mut usize,
+    cell_base_slot: &'a mut usize,
+    cell_base: usize,
+    // Hit counts from a non-singleton splitter are stored as count_base +
+    // count: entries below count_base are from earlier splitters and mean 0.
+    count_base: &'a mut usize,
+    // The cell base (0 for none) and level of the last refinement's result:
+    // while cell_base still equals it, every vertex's CELL and every
+    // non-singleton cell's END describe that partition.
+    refined_base: &'a mut usize,
+    refined_level: &'a mut usize,
 }
 impl<'a> SparseWorkspace<'a> {
     fn borrow(storage: &'a mut [usize], n: usize) -> Self {
         let (epoch, rest) = storage.split_first_mut().expect("sparse workspace");
-        let (base_slot, rest) = rest.split_first_mut().expect("sparse workspace");
+        let (cell_base_slot, rest) = rest.split_first_mut().expect("sparse workspace");
         let (count_base, rest) = rest.split_first_mut().expect("sparse workspace");
-        let (cell_start, rest) = rest.split_at_mut(n);
-        let (active, rest) = rest.split_at_mut(n);
-        let (hits, rest) = rest.split_at_mut(n);
-        let (hit_cells, rest) = rest.split_at_mut(n);
-        let (marks, rest) = rest.split_at_mut(n);
+        let (refined_base, rest) = rest.split_first_mut().expect("sparse workspace");
+        let (refined_level, rest) = rest.split_first_mut().expect("sparse workspace");
+        let (vertices, rest) = rest.split_at_mut(VSTRIDE * n);
         let (counts, rest) = rest.split_at_mut(n);
-        let (pos, rest) = rest.split_at_mut(n);
-        let (cell_end, rest) = rest.split_at_mut(n);
-        let (cell_fill, touched) = rest.split_at_mut(n);
-        let base = *base_slot;
+        let (cell_data, rest) = rest.split_at_mut(STRIDE * n);
+        let (marks, rest) = rest.split_at_mut(n);
+        let (hits, rest) = rest.split_at_mut(n);
+        let (active, rest) = rest.split_at_mut(n);
+        let (hit_cells, rest) = rest.split_at_mut(n);
+        let (touched, buffer) = rest.split_at_mut(n);
+        let cell_base = *cell_base_slot;
+        let queue = |storage| WorkQueue { storage, len: 0 };
         Self {
-            cell_of: CellIndex {
-                slots: cell_start,
-                base_slot,
-                base,
-            },
-            active: WorkQueue {
-                storage: active,
-                len: 0,
-            },
-            hits,
-            hit_cells: WorkQueue {
-                storage: hit_cells,
-                len: 0,
-            },
-            marks,
+            vertices,
             counts,
-            count_base,
-            pos,
-            cell_end,
-            cell_fill,
-            touched: WorkQueue {
-                storage: touched,
-                len: 0,
-            },
+            cell_data,
+            marks,
+            hits,
+            active: queue(active),
+            hit_cells: queue(hit_cells),
+            touched: queue(touched),
+            buffer,
             epoch,
+            cell_base_slot,
+            cell_base,
+            count_base,
+            refined_base,
+            refined_level,
         }
     }
-    /// Starts a new splitter's counts; every count then reads as 0.
+    fn n(&self) -> usize {
+        self.hits.len()
+    }
+    /// Starts a new cell index; every vertex then reads as a singleton.
+    fn advance_cells(&mut self) {
+        let step = self.n() + 1;
+        if *self.cell_base_slot > usize::MAX - 2 * step {
+            for v in 0..self.n() {
+                self.vertices[VSTRIDE * v + CELL] = 0;
+                self.cell_data[STRIDE * v + VALID] = 0;
+            }
+            *self.cell_base_slot = 0;
+        }
+        *self.cell_base_slot += step;
+        self.cell_base = *self.cell_base_slot;
+    }
+    #[cfg(test)]
+    fn cell(&self, v: usize) -> usize {
+        cell_at(self.vertices, v, self.cell_base, self.n())
+    }
+    #[inline(always)]
+    fn set_cell(&mut self, v: usize, cell: usize) {
+        vset!(self.vertices, v, CELL, self.cell_base + cell);
+    }
+    #[inline(always)]
+    fn single(&mut self, v: usize) {
+        // Every base is at least n + 1, so 0 is never current.
+        vset!(self.vertices, v, CELL, 0);
+    }
+    /// Starts a new splitter's counts; every count, and every cell's hit
+    /// tally in FILL, then reads as 0.
+    ///
+    /// The step is n + 2, so every base exceeds `dense(n)` = n + 1 and any
+    /// position, as well as base + k for the previous base and k <= n.
     fn advance_counts(&mut self) -> usize {
-        let step = self.counts.len() + 1;
+        let step = self.n() + 2;
         if *self.count_base > usize::MAX - 2 * step {
-            self.counts.fill(0);
+            for v in 0..self.n() {
+                self.counts[v] = 0;
+                self.cell_data[STRIDE * v + FILL] = 0;
+            }
             *self.count_base = 0;
         }
         *self.count_base += step;
@@ -269,7 +334,9 @@ impl<'a> SparseWorkspace<'a> {
     }
     fn reset_marks(&mut self) {
         if *self.epoch == usize::MAX {
-            self.marks.fill(0);
+            for c in 0..self.n() {
+                self.marks[c] = 0;
+            }
             *self.epoch = 1;
         } else {
             *self.epoch += 1;
@@ -387,9 +454,10 @@ fn test_canonical_labeling(
     let n = n as usize;
     let lab = &lab[..n];
     let mut work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
-    // Checked writes: they also confirm every label is below n.
+    // lab's inverse, in the dense scratch array. Checked writes: they also
+    // confirm every label is below n.
     for (i, &v) in lab.iter().enumerate() {
-        work.pos[v as usize] = i;
+        work.hits[v as usize] = i;
     }
     for (i, &v) in lab.iter().enumerate() {
         *same_rows = i as u32;
@@ -405,7 +473,7 @@ fn test_canonical_labeling(
         work.reset_marks();
         let epoch = *work.epoch;
         let marks = &mut *work.marks;
-        let position = &*work.pos;
+        let position = &*work.hits;
         for &v in canon_row {
             put!(marks, v as usize, epoch);
         }
@@ -445,8 +513,9 @@ fn update_canonical_graph(
     let n = n as usize;
     let lab = &lab[..n];
     let work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
-    let inverse = work.pos;
-    // Checked writes: they also confirm every label is below n.
+    // lab's inverse, in the dense scratch array. Checked writes: they also
+    // confirm every label is below n.
+    let inverse = work.hits;
     for (i, &v) in lab.iter().enumerate() {
         inverse[v as usize] = i;
     }
@@ -497,7 +566,8 @@ fn distances(graph: &[usize], root: usize, hits: &mut [usize], queue: &mut WorkQ
 // Invariants (from `refine`): lab and ptn have length n, every lab entry is a
 // vertex below n, and ptn[n - 1] <= level, so walking a cell from `start`
 // while ptn > level stays below n.
-fn split_by_counts(
+#[allow(clippy::too_many_arguments)]
+fn split_by_counts<const DISTANCE_PASS: bool>(
     lab: &mut [u32],
     ptn: &mut [u32],
     level: u32,
@@ -505,62 +575,74 @@ fn split_by_counts(
     active: &mut [usize],
     code: &mut i64,
     start: usize,
-    distance_pass: bool,
     work: &mut SparseWorkspace<'_>,
 ) -> usize {
-    // The distance prepass splits by distance; refinement by hit counts,
-    // stored offset by count_base (stale entries mean 0). The other array is
-    // free for the sort's histogram: small values written to counts read as
-    // stale, since every count base exceeds n.
-    let (hits, histogram, base) = if distance_pass {
-        (&*work.hits, &mut *work.counts, 0)
-    } else {
-        (&*work.counts, &mut *work.hits, *work.count_base)
-    };
-    let weight = |v: u32| at!(hits, v as usize).saturating_sub(base);
-    let mut w1 = weight(at!(lab, start));
+    let distance_pass = DISTANCE_PASS;
+    // The distance prepass splits by distance (in hits); refinement by hit
+    // counts, stored as count_base + count, where anything below count_base
+    // means 0. max(stored, count_base) orders them as the counts do.
+    let count_base = *work.count_base;
+    macro_rules! weight {
+        ($v:expr) => {{
+            let v = $v as usize;
+            if distance_pass {
+                at!(work.hits, v)
+            } else {
+                at!(work.counts, v).max(count_base)
+            }
+        }};
+    }
+    // END is kept for every non-singleton cell, so the scans below are
+    // counted loops rather than walks along ptn.
+    let end = get!(work.cell_data, start, END);
+    debug_assert!(end <= lab.len() && at!(ptn, end - 1) <= level);
     *code = mash(*code, start as i64);
-    let mut v2 = start + 1;
-    while at!(ptn, v2 - 1) > level && weight(at!(lab, v2)) == w1 {
+    let cell = &mut lab[start..end];
+    let mut w1 = weight!(at!(cell, 0));
+    let mut v2 = 1;
+    while v2 < cell.len() && weight!(at!(cell, v2)) == w1 {
         v2 += 1;
     }
-    if at!(ptn, v2 - 1) <= level {
-        return v2;
+    if v2 == cell.len() {
+        return end;
     }
-    let mut w2 = ALGORITHM_INFINITY as usize;
+    let mut w2 = usize::MAX;
     let mut v3 = v2;
-    let mut j = v2;
-    loop {
-        let vertex = at!(lab, j);
-        let w3 = weight(vertex);
+    let scan_from = v2;
+    for j in scan_from..cell.len() {
+        let vertex = at!(cell, j);
+        let w3 = weight!(vertex);
         if w3 == w1 {
-            put!(lab, j, at!(lab, v3));
-            put!(lab, v3, at!(lab, v2));
-            put!(lab, v2, vertex);
+            put!(cell, j, at!(cell, v3));
+            put!(cell, v3, at!(cell, v2));
+            put!(cell, v2, vertex);
             v2 += 1;
             v3 += 1;
         } else if w3 == w2 {
-            put!(lab, j, at!(lab, v3));
-            put!(lab, v3, vertex);
+            put!(cell, j, at!(cell, v3));
+            put!(cell, v3, vertex);
             v3 += 1;
         } else if w3 < w1 {
-            put!(lab, j, at!(lab, v2));
-            put!(lab, v2, at!(lab, start));
-            put!(lab, start, vertex);
+            put!(cell, j, at!(cell, v2));
+            put!(cell, v2, at!(cell, 0));
+            put!(cell, 0, vertex);
             v3 = v2 + 1;
-            v2 = start + 1;
+            v2 = 1;
             w2 = w1;
             w1 = w3;
         } else if w3 < w2 {
-            put!(lab, j, at!(lab, v2));
-            put!(lab, v2, vertex);
+            put!(cell, j, at!(cell, v2));
+            put!(cell, v2, vertex);
             v3 = v2 + 1;
             w2 = w3;
         }
-        let more = at!(ptn, j) > level;
-        j += 1;
-        if !more {
-            break;
+    }
+    let (v2, v3, j) = (start + v2, start + v3, end);
+    if !distance_pass {
+        // Back to counts, for the codes.
+        w1 -= count_base;
+        if w2 != usize::MAX {
+            w2 -= count_base;
         }
     }
     *code = mash(*code, if distance_pass { w2 } else { w1 } as i64);
@@ -568,37 +650,49 @@ fn split_by_counts(
     if j == v2 {
         return j;
     }
-    let cell_of = &mut work.cell_of;
     if v2 == start + 1 {
-        cell_of.single(at!(lab, start) as usize);
+        work.single(at!(lab, start) as usize);
     }
     if v3 == v2 + 1 {
-        cell_of.single(at!(lab, v2) as usize);
+        work.single(at!(lab, v2) as usize);
     } else {
-        for &v in &lab[v2..v3] {
-            cell_of.set(v as usize, v2);
+        for p in v2..v3 {
+            work.set_cell(at!(lab, p) as usize, v2);
         }
     }
     *cells += 1;
     put!(ptn, v2 - 1, level);
-    put!(work.cell_end, start, v2);
-    put!(work.cell_end, v2, v3);
+    // The scan reordered the cell: its fragments' POS is stale.
+    set!(work.cell_data, start, END, v2);
+    set!(work.cell_data, start, VALID, 0);
+    set!(work.cell_data, v2, END, v3);
+    set!(work.cell_data, v2, VALID, 0);
+    // Fragments of a scanned cell are not moved into this round.
+    set!(work.cell_data, start, FILL, dense(lab.len()));
+    set!(work.cell_data, v2, FILL, dense(lab.len()));
     if j == v3 {
-        let add = if v2 - start <= v3 - v2 && !active.is_bit_set(start) {
-            start
-        } else {
-            v2
-        };
-        active.set_bit(add);
-        work.active.push(add);
+        activate_smaller(active, &mut work.active, start, v2, v3);
         return j;
     }
     if !distance_pass {
         *code = mash(*code, v3 as i64);
     }
     // Fragments past the second have weights above w2 >= 0, so their stored
-    // values order them. touched is consumed by now, so free as a buffer.
-    sort_by_counts(&mut lab[v3..j], hits, histogram, work.touched.storage);
+    // values order them. In the distance pass hit_cells (the BFS queue) is
+    // free by now, otherwise hits is. touched may still be needed by
+    // `move_touched`, so the sort has its own buffer.
+    if distance_pass {
+        let hits = &*work.hits;
+        sort_by_counts(
+            &mut lab[v3..j],
+            |v| at!(hits, v),
+            work.hit_cells.storage,
+            work.buffer,
+        );
+    } else {
+        let counts = &*work.counts;
+        sort_by_counts(&mut lab[v3..j], |v| at!(counts, v), work.hits, work.buffer);
+    }
     work.active.push(v2);
     active.set_bit(v2);
     let (mut bigpos, mut bigsize) = if v2 - start >= v3 - v2 {
@@ -619,21 +713,23 @@ fn split_by_counts(
         let first = k + 1;
         active.set_bit(first);
         work.active.push(first);
-        let w = weight(at!(lab, first));
+        let w = weight!(at!(lab, first));
         if !distance_pass {
-            *code = mash(*code, w as i64);
+            *code = mash(*code, (w - count_base) as i64);
         }
         k = first;
-        while k < j - 1 && weight(at!(lab, k + 1)) == w {
+        while k < j - 1 && weight!(at!(lab, k + 1)) == w {
             k += 1;
-            cell_of.set(at!(lab, k) as usize, first);
+            work.set_cell(at!(lab, k) as usize, first);
         }
         let size = k - first + 1;
-        put!(work.cell_end, first, k + 1);
+        set!(work.cell_data, first, END, k + 1);
+        set!(work.cell_data, first, VALID, 0);
+        set!(work.cell_data, first, FILL, dense(lab.len()));
         if size == 1 {
-            cell_of.single(at!(lab, first) as usize);
+            work.single(at!(lab, first) as usize);
         } else {
-            cell_of.set(at!(lab, first) as usize, first);
+            work.set_cell(at!(lab, first) as usize, first);
             if size > bigsize {
                 bigsize = size;
                 bigpos = Some(work.active.len() - 1);
@@ -651,18 +747,39 @@ fn split_by_counts(
     j
 }
 
-// cell_fill marker for a hit cell split by scanning rather than moves.
-const DENSE: usize = usize::MAX;
-
-// Moves vertex `v` to lab position `target`, keeping `pos` lab's inverse.
+// Every count base exceeds this, as well as every position (see
+// `advance_counts`).
 #[inline(always)]
-fn move_to(lab: &mut [u32], pos: &mut [usize], v: usize, target: usize) {
-    let from = at!(pos, v);
+fn dense(n: usize) -> usize {
+    n + 1
+}
+
+// Makes POS current for the cell starting at `cell`, if a scan left it stale.
+#[inline(always)]
+fn ensure_positions(
+    lab: &[u32],
+    vertices: &mut [usize],
+    cell_data: &mut [usize],
+    cell: usize,
+    base: usize,
+) {
+    if get!(cell_data, cell, VALID) != base {
+        for p in cell..get!(cell_data, cell, END) {
+            vset!(vertices, at!(lab, p) as usize, POS, p);
+        }
+        set!(cell_data, cell, VALID, base);
+    }
+}
+
+// Moves vertex `v` to lab position `target`, keeping POS lab's inverse.
+#[inline(always)]
+fn move_to(lab: &mut [u32], vertices: &mut [usize], v: usize, target: usize) {
+    let from = vget!(vertices, v, POS);
     let other = at!(lab, target);
     put!(lab, from, other);
-    put!(pos, other as usize, from);
+    vset!(vertices, other as usize, POS, from);
     put!(lab, target, v as u32);
-    put!(pos, v, target);
+    vset!(vertices, v, POS, target);
 }
 
 // Records lab's inverse and every non-singleton cell's end.
@@ -673,14 +790,15 @@ fn index_cells(lab: &[u32], ptn: &[u32], level: u32, work: &mut SparseWorkspace<
         let start = i;
         loop {
             // Checked: singletons' labels have not been checked yet.
-            work.pos[lab[i] as usize] = i;
+            work.vertices[VSTRIDE * lab[i] as usize + POS] = i;
             let more = at!(ptn, i) > level;
             i += 1;
             if !more {
                 break;
             }
         }
-        put!(work.cell_end, start, i);
+        set!(work.cell_data, start, END, i);
+        set!(work.cell_data, start, VALID, work.cell_base);
     }
 }
 
@@ -705,7 +823,7 @@ fn activate_smaller(
 
 // Splits the hit cell [start, end) by hit count, where lab[start..fill]
 // were not hit (count 0) and lab[fill..end] were, with counts stored as
-// `base + count` in `work.counts`.
+// `count_base + count`.
 //
 // nausparse walks the whole cell to do this. Only the order of cells, not
 // the order of vertices inside a cell, reaches the partition, the codes or
@@ -723,34 +841,42 @@ fn split_hit_cell(
     start: usize,
     work: &mut SparseWorkspace<'_>,
 ) {
-    let end = at!(work.cell_end, start);
-    let fill = at!(work.cell_fill, start);
+    let end = get!(work.cell_data, start, END);
+    let fill = get!(work.cell_data, start, FILL);
     *code = mash(*code, start as i64);
-    let hits = &*work.counts;
     let base = *work.count_base;
-    let hit = &mut lab[fill..end];
-    if hit.len() > 1 {
-        if hit.len() <= 16 {
-            insertion_sort_by_hits(hit, hits);
-        } else {
-            sort_by_counts(hit, hits, work.hits, work.touched.storage);
-        }
-        for p in fill..end {
-            put!(work.pos, at!(lab, p) as usize, p);
+    {
+        let hit = &mut lab[fill..end];
+        if hit.len() > 1 {
+            let counts = &*work.counts;
+            let key = |v: usize| at!(counts, v);
+            if hit.len() <= 16 {
+                insertion_sort_by(hit, key);
+            } else {
+                sort_by_counts(hit, key, work.hits, work.buffer);
+            }
+            for p in fill..end {
+                vset!(work.vertices, at!(lab, p) as usize, POS, p);
+            }
         }
     }
-    let weight = |lab: &[u32], p: usize| {
+    macro_rules! count {
+        ($p:expr) => {
+            at!(work.counts, at!(lab, $p) as usize)
+        };
+    }
+    let weight = |work: &SparseWorkspace<'_>, lab: &[u32], p: usize| {
         if p < fill {
             0
         } else {
-            at!(hits, at!(lab, p) as usize) - base
+            at!(work.counts, at!(lab, p) as usize) - base
         }
     };
     // Fragment ends: [start, v2) holds the smallest count w1, [v2, v3) the
     // next, and anything after that is further fragments.
-    let w1 = weight(lab, start);
+    let w1 = weight(work, lab, start);
     let mut v2 = if fill > start { fill } else { start + 1 };
-    while v2 < end && weight(lab, v2) == w1 {
+    while v2 < end && weight(work, lab, v2) == w1 {
         v2 += 1;
     }
     if v2 == end {
@@ -758,26 +884,27 @@ fn split_hit_cell(
     }
     *code = mash(*code, w1 as i64);
     *code = mash(*code, v2 as i64);
-    let w2 = weight(lab, v2);
+    let w2 = weight(work, lab, v2);
     let mut v3 = v2 + 1;
-    while v3 < end && weight(lab, v3) == w2 {
+    while v3 < end && weight(work, lab, v3) == w2 {
         v3 += 1;
     }
-    let cell_of = &mut work.cell_of;
     if v2 == start + 1 {
-        cell_of.single(at!(lab, start) as usize);
+        work.single(at!(lab, start) as usize);
     }
     if v3 == v2 + 1 {
-        cell_of.single(at!(lab, v2) as usize);
+        work.single(at!(lab, v2) as usize);
     } else {
         for p in v2..v3 {
-            cell_of.set(at!(lab, p) as usize, v2);
+            work.set_cell(at!(lab, p) as usize, v2);
         }
     }
     *cells += 1;
     put!(ptn, v2 - 1, level);
-    put!(work.cell_end, start, v2);
-    put!(work.cell_end, v2, v3);
+    // Moves and the sort above kept POS current: so it is for each fragment.
+    set!(work.cell_data, start, END, v2);
+    set!(work.cell_data, v2, END, v3);
+    set!(work.cell_data, v2, VALID, work.cell_base);
     if v3 == end {
         activate_smaller(active, &mut work.active, start, v2, v3);
         return;
@@ -797,25 +924,26 @@ fn split_hit_cell(
         *cells += 1;
         active.set_bit(first);
         work.active.push(first);
-        let w = at!(hits, at!(lab, first) as usize);
+        let w = count!(first);
         *code = mash(*code, (w - base) as i64);
         let mut last = first + 1;
-        while last < end && at!(hits, at!(lab, last) as usize) == w {
+        while last < end && count!(last) == w {
             last += 1;
         }
         let size = last - first;
         if size == 1 {
-            cell_of.single(at!(lab, first) as usize);
+            work.single(at!(lab, first) as usize);
         } else {
             for p in first..last {
-                cell_of.set(at!(lab, p) as usize, first);
+                work.set_cell(at!(lab, p) as usize, first);
             }
             if size > bigsize {
                 bigsize = size;
                 bigpos = Some(work.active.len() - 1);
             }
         }
-        put!(work.cell_end, first, last);
+        set!(work.cell_data, first, END, last);
+        set!(work.cell_data, first, VALID, work.cell_base);
         first = last;
     }
     if let Some(pos) = bigpos.filter(|_| !active.is_bit_set(start)) {
@@ -825,24 +953,24 @@ fn split_hit_cell(
     }
 }
 
-/// Sorts `lab` by `counts`.
-/// A counting sort when the counts span a range no wider than `lab`,
+/// Sorts `lab` by `key`.
+/// A counting sort when the keys span a range no wider than `lab`,
 /// otherwise a comparison sort. `histogram` and `buffer` are n-long scratch.
 fn sort_by_counts(
     lab: &mut [u32],
-    counts: &[usize],
+    key: impl Fn(usize) -> usize,
     histogram: &mut [usize],
     buffer: &mut [usize],
 ) {
     let (mut low, mut high) = (usize::MAX, 0);
     for &v in lab.iter() {
-        let c = at!(counts, v as usize);
+        let c = key(v as usize);
         low = low.min(c);
         high = high.max(c);
     }
     let span = high - low + 1;
     if span > lab.len() {
-        lab.sort_unstable_by_key(|&v| at!(counts, v as usize));
+        lab.sort_unstable_by_key(|&v| key(v as usize));
         return;
     }
     // span <= lab.len() <= n, so the histogram fits; buffer holds lab.
@@ -850,7 +978,7 @@ fn sort_by_counts(
     histogram.fill(0);
     for (slot, &v) in buffer.iter_mut().zip(lab.iter()) {
         *slot = v as usize;
-        let k = at!(counts, v as usize) - low;
+        let k = key(v as usize) - low;
         put!(histogram, k, at!(histogram, k) + 1);
     }
     let mut next = 0;
@@ -860,7 +988,7 @@ fn sort_by_counts(
         next += size;
     }
     for &v in &buffer[..lab.len()] {
-        let k = at!(counts, v) - low;
+        let k = key(v) - low;
         let slot = at!(histogram, k);
         put!(lab, slot, v as u32);
         put!(histogram, k, slot + 1);
@@ -885,12 +1013,12 @@ fn sort_cells(cells: &mut [usize]) {
     }
 }
 
-fn insertion_sort_by_hits(lab: &mut [u32], hits: &[usize]) {
+fn insertion_sort_by(lab: &mut [u32], key: impl Fn(usize) -> usize) {
     for i in 1..lab.len() {
         let v = at!(lab, i);
-        let key = at!(hits, v as usize);
+        let k = key(v as usize);
         let mut j = i;
-        while j > 0 && at!(hits, at!(lab, j - 1) as usize) > key {
+        while j > 0 && key(at!(lab, j - 1) as usize) > k {
             put!(lab, j, at!(lab, j - 1));
             j -= 1;
         }
@@ -924,6 +1052,135 @@ fn next_open(ptn: &[u32], mut i: usize, level: u32) -> usize {
     i
 }
 
+// The splitter loops below are separate functions so that their arrays stay
+// in registers: inlined into `refine`, they reload them from the stack.
+
+// Moves each neighbour of `vertex` (a singleton splitter) to the back of its
+// cell, recording the hit cells; a row holds each neighbour once. FILL holds
+// base + the first position of the cell's hit vertices, where base is a new
+// count base: a value below it means the cell's first hit.
+#[inline(never)]
+fn move_neighbours(
+    graph: &[usize],
+    lab: &mut [u32],
+    vertex: usize,
+    work: &mut SparseWorkspace<'_>,
+) {
+    let base = work.advance_counts();
+    let cell_base = work.cell_base;
+    let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
+    let hit_cells = &mut *work.hit_cells.storage;
+    let mut hit = work.hit_cells.len;
+    for &v in row(graph, vertex) {
+        let v = v as usize;
+        let slot = vget!(vertices, v, CELL);
+        if slot < cell_base {
+            continue; // a singleton
+        }
+        let cell = slot - cell_base;
+        let fill = get!(cell_data, cell, FILL);
+        let fill = if fill < base {
+            put!(hit_cells, hit, cell);
+            hit += 1;
+            ensure_positions(lab, vertices, cell_data, cell, cell_base);
+            base + get!(cell_data, cell, END)
+        } else {
+            fill
+        };
+        set!(cell_data, cell, FILL, fill - 1);
+        move_to(lab, vertices, v, fill - 1 - base);
+    }
+    work.hit_cells.len = hit;
+}
+
+// Counts the hits from the splitter cell starting at `splitter`, stamped in
+// COUNT. FILL tallies the reached vertices of each non-singleton cell,
+// stamped with the same base: a tally below it means the cell's first hit.
+// A repeat hit costs one load and store.
+#[inline(never)]
+fn count_hits(graph: &[usize], lab: &[u32], splitter: usize, work: &mut SparseWorkspace<'_>) {
+    let base = work.advance_counts();
+    let cell_base = work.cell_base;
+    let splitter_end = get!(work.cell_data, splitter, END);
+    let (vertices, cell_data) = (&*work.vertices, &mut *work.cell_data);
+    let counts = &mut *work.counts;
+    let hit_cells = &mut *work.hit_cells.storage;
+    let touched = &mut *work.touched.storage;
+    let (mut hit, mut reached) = (work.hit_cells.len, 0);
+    for p in splitter..splitter_end {
+        for &v in row(graph, at!(lab, p) as usize) {
+            let v = v as usize;
+            let h = at!(counts, v);
+            if h >= base {
+                put!(counts, v, h + 1);
+                continue;
+            }
+            put!(counts, v, base + 1);
+            let slot = vget!(vertices, v, CELL);
+            if slot < cell_base {
+                continue; // a singleton
+            }
+            let cell = slot - cell_base;
+            let tally = get!(cell_data, cell, FILL);
+            if tally < base {
+                put!(hit_cells, hit, cell);
+                hit += 1;
+                set!(cell_data, cell, FILL, base + 1);
+            } else {
+                set!(cell_data, cell, FILL, tally + 1);
+            }
+            put!(touched, reached, v);
+            reached += 1;
+        }
+    }
+    work.hit_cells.len = hit;
+    work.touched.len = reached;
+}
+
+// Whether a cell of `size` vertices, `hit` of them reached, is split by one
+// scan rather than by moving the reached vertices.
+#[inline(always)]
+fn mostly_hit(hit: usize, size: usize) -> bool {
+    2 * hit >= size
+}
+
+// Moves the reached vertices (`touched`) of each hit cell that is not
+// mostly hit to the back of that cell. A FILL at or above the count base is
+// still a tally: it is decided here, becoming dense(n) or the cell's end,
+// and then the next free slot as vertices move. Cells already split by a
+// scan this round left their fragments' FILL at dense(n), or made the
+// vertex a singleton.
+#[inline(never)]
+fn move_touched(lab: &mut [u32], work: &mut SparseWorkspace<'_>) {
+    let n = lab.len();
+    let cell_base = work.cell_base;
+    let base = *work.count_base;
+    let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
+    for &v in work.touched.iter() {
+        let slot = vget!(vertices, v, CELL);
+        if slot < cell_base {
+            continue; // made a singleton by a scan this round
+        }
+        let cell = slot - cell_base;
+        let mut fill = get!(cell_data, cell, FILL);
+        if fill >= base {
+            let end = get!(cell_data, cell, END);
+            fill = if mostly_hit(fill - base, end - cell) {
+                dense(n)
+            } else {
+                end
+            };
+        }
+        if fill == dense(n) {
+            set!(cell_data, cell, FILL, fill);
+            continue;
+        }
+        ensure_positions(lab, vertices, cell_data, cell, cell_base);
+        set!(cell_data, cell, FILL, fill - 1);
+        move_to(lab, vertices, v, fill - 1);
+    }
+}
+
 fn refine(
     graph: &[usize],
     lab: &mut [u32],
@@ -950,6 +1207,7 @@ fn refine(
         cursor = v + 1;
     }
     if work.active.is_empty() {
+        *work.refined_base = 0;
         *code = cleanup(longcode) as u32;
         return;
     }
@@ -967,25 +1225,30 @@ fn refine(
     // Only non-singleton cells are recorded: their vertices' cells and
     // positions (only they ever move) and their ends. Stale entries read as
     // singletons, so the many singletons deep in the search cost one scan.
-    work.cell_of.advance();
-    let mut i = 0;
-    loop {
-        i = next_open(ptn, i, level);
-        if i >= n {
-            break;
-        }
-        let start = i;
+    work.advance_cells();
+    {
+        let base = work.cell_base;
+        let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
+        let mut i = 0;
         loop {
-            let v = at!(lab, i) as usize;
-            work.cell_of.set(v, start);
-            put!(work.pos, v, i);
-            let more = at!(ptn, i) > level;
-            i += 1;
-            if !more {
+            i = next_open(ptn, i, level);
+            if i >= n {
                 break;
             }
+            let start = i;
+            loop {
+                let v = at!(lab, i) as usize;
+                vset!(vertices, v, CELL, base + start);
+                vset!(vertices, v, POS, i);
+                let more = at!(ptn, i) > level;
+                i += 1;
+                if !more {
+                    break;
+                }
+            }
+            set!(cell_data, start, END, i);
+            set!(cell_data, start, VALID, base);
         }
-        put!(work.cell_end, start, i);
     }
     if level <= 2
         && work.active.len() == 1
@@ -1006,7 +1269,7 @@ fn refine(
                 start += 1;
                 continue;
             }
-            start = split_by_counts(
+            start = split_by_counts::<true>(
                 lab,
                 ptn,
                 level,
@@ -1014,7 +1277,6 @@ fn refine(
                 active,
                 &mut longcode,
                 start,
-                true,
                 &mut work,
             );
         }
@@ -1031,51 +1293,37 @@ fn refine(
         };
         active.unset_bit(splitter);
         longcode = mash(longcode, splitter as i64);
-        work.reset_marks();
-        let epoch = *work.epoch;
         work.hit_cells.clear();
         if at!(ptn, splitter) <= level {
             // Each neighbour of the splitter vertex moves to the back of its
             // cell; a row holds each neighbour once.
             let vertex = at!(lab, splitter) as usize;
-            for &v in row(graph, vertex) {
-                let v = v as usize;
-                let cell = work.cell_of.get(v);
-                if cell == n {
-                    continue;
-                }
-                if at!(work.marks, cell) != epoch {
-                    put!(work.marks, cell, epoch);
-                    put!(work.cell_fill, cell, at!(work.cell_end, cell));
-                    work.hit_cells.push(cell);
-                }
-                let target = at!(work.cell_fill, cell) - 1;
-                put!(work.cell_fill, cell, target);
-                move_to(lab, work.pos, v, target);
-            }
+            move_neighbours(graph, lab, vertex, &mut work);
+            let base = *work.count_base;
             sort_cells(&mut work.hit_cells);
             longcode = mash(longcode, work.hit_cells.len() as i64);
             for h in 0..work.hit_cells.len() {
                 let start = work.hit_cells[h];
-                let end = at!(work.cell_end, start);
-                let v2 = at!(work.cell_fill, start);
+                let end = get!(work.cell_data, start, END);
+                let v2 = get!(work.cell_data, start, FILL) - base;
                 longcode = mash(longcode, start as i64);
                 longcode = mash(longcode, (end - v2) as i64);
                 if v2 != start {
                     *cells += 1;
                     if v2 == start + 1 {
-                        work.cell_of.single(at!(lab, start) as usize);
+                        work.single(at!(lab, start) as usize);
                     }
                     if end == v2 + 1 {
-                        work.cell_of.single(at!(lab, v2) as usize);
+                        work.single(at!(lab, v2) as usize);
                     } else {
                         for p in v2..end {
-                            work.cell_of.set(at!(lab, p) as usize, v2);
+                            work.set_cell(at!(lab, p) as usize, v2);
                         }
                     }
                     put!(ptn, v2 - 1, level);
-                    put!(work.cell_end, start, v2);
-                    put!(work.cell_end, v2, end);
+                    set!(work.cell_data, start, END, v2);
+                    set!(work.cell_data, v2, END, end);
+                    set!(work.cell_data, v2, VALID, work.cell_base);
                     longcode = mash(longcode, v2 as i64);
                     activate_smaller(active, &mut work.active, start, v2, end);
                 }
@@ -1083,64 +1331,27 @@ fn refine(
         } else {
             // Count each reached vertex's hits, then move the reached vertices
             // to the back of their cells. Counting first keeps the splitter
-            // cell's own lab range fixed while it is read.
-            // A repeat hit costs one load and store; the cell is looked up
-            // only on a vertex's first hit. Singletons are counted too, but
-            // never touched.
-            work.touched.clear();
-            let base = work.advance_counts();
-            let splitter_end = at!(work.cell_end, splitter);
-            for p in splitter..splitter_end {
-                for &v in row(graph, at!(lab, p) as usize) {
-                    let v = v as usize;
-                    let h = at!(work.counts, v);
-                    if h >= base {
-                        put!(work.counts, v, h + 1);
-                        continue;
-                    }
-                    put!(work.counts, v, base + 1);
-                    let cell = work.cell_of.get(v);
-                    if cell == n {
-                        continue;
-                    }
-                    if at!(work.marks, cell) != epoch {
-                        put!(work.marks, cell, epoch);
-                        put!(work.cell_fill, cell, 0);
-                        work.hit_cells.push(cell);
-                    }
-                    put!(work.cell_fill, cell, at!(work.cell_fill, cell) + 1);
-                    work.touched.push(v);
-                }
-            }
-            // A cell mostly hit is split by one scan, as nausparse does;
-            // otherwise its hit vertices move to its back. cell_fill holds
-            // the hit count until here, then DENSE or the moves' next slot.
-            let mut moving = false;
-            for h in 0..work.hit_cells.len() {
-                let cell = work.hit_cells[h];
-                let end = at!(work.cell_end, cell);
-                let hit = at!(work.cell_fill, cell);
-                let fill = if 2 * hit >= end - cell { DENSE } else { end };
-                moving |= fill != DENSE;
-                put!(work.cell_fill, cell, fill);
-            }
-            if moving {
-                for t in 0..work.touched.len() {
-                    let v = work.touched[t];
-                    let cell = work.cell_of.get(v);
-                    let fill = at!(work.cell_fill, cell);
-                    if fill != DENSE {
-                        put!(work.cell_fill, cell, fill - 1);
-                        move_to(lab, work.pos, v, fill - 1);
-                    }
-                }
-            }
+            // cell's own lab range fixed while it is read. Singletons are
+            // counted too, but never touched.
+            count_hits(graph, lab, splitter, &mut work);
             sort_cells(&mut work.hit_cells);
             longcode = mash(longcode, work.hit_cells.len() as i64);
+            // A cell mostly hit is split by one scan, as nausparse does;
+            // otherwise its reached vertices move to its back first. The
+            // first such cell moves them all (see `move_touched`).
+            let base = *work.count_base;
+            let mut moved = false;
             for h in 0..work.hit_cells.len() {
                 let start = work.hit_cells[h];
-                if at!(work.cell_fill, start) == DENSE {
-                    let end = split_by_counts(
+                let fill = get!(work.cell_data, start, FILL);
+                let scan = if fill >= base {
+                    let end = get!(work.cell_data, start, END);
+                    mostly_hit(fill - base, end - start)
+                } else {
+                    fill == dense(n)
+                };
+                if scan {
+                    split_by_counts::<false>(
                         lab,
                         ptn,
                         level,
@@ -1148,13 +1359,13 @@ fn refine(
                         active,
                         &mut longcode,
                         start,
-                        false,
                         &mut work,
                     );
-                    for p in start..end {
-                        put!(work.pos, at!(lab, p) as usize, p);
-                    }
                 } else {
+                    if !moved {
+                        move_touched(lab, &mut work);
+                        moved = true;
+                    }
                     split_hit_cell(
                         lab,
                         ptn,
@@ -1169,6 +1380,8 @@ fn refine(
             }
         }
     }
+    *work.refined_base = work.cell_base;
+    *work.refined_level = level as usize;
     *code = cleanup(mash(longcode, *cells as i64)) as u32;
 }
 
@@ -1208,44 +1421,62 @@ fn target_cell(
     );
     let level = level as u32;
     let mut work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
-    work.active.clear(); // starts
-    work.hit_cells.clear(); // sizes
-    work.cell_of.advance();
-    let mut i = 0;
-    loop {
-        i = next_open(ptn, i, level);
-        if i >= n {
-            break;
-        }
-        let start = i;
-        let index = work.active.len();
+    work.active.clear(); // non-singleton cell starts
+    // The search asks for a target cell right after refining the same
+    // partition, whose cells refinement has already indexed (the invariant
+    // step in between only reorders vertices within cells, or refines
+    // again). Otherwise index them here.
+    let reuse = *work.refined_base == work.cell_base
+        && work.cell_base != 0
+        && *work.refined_level == level as usize;
+    if !reuse {
+        work.advance_cells();
+    }
+    let base = work.cell_base;
+    {
+        let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
+        let mut i = 0;
         loop {
-            work.cell_of.set(at!(lab, i) as usize, index);
-            let more = at!(ptn, i) > level;
-            i += 1;
-            if !more {
+            i = next_open(ptn, i, level);
+            if i >= n {
                 break;
             }
+            let start = i;
+            if reuse {
+                i = get!(cell_data, start, END);
+                debug_assert!(
+                    (start..i).all(|p| cell_at(vertices, at!(lab, p) as usize, base, n) == start)
+                );
+            } else {
+                loop {
+                    vset!(vertices, at!(lab, i) as usize, CELL, base + start);
+                    let more = at!(ptn, i) > level;
+                    i += 1;
+                    if !more {
+                        break;
+                    }
+                }
+                set!(cell_data, start, END, i);
+            }
+            work.active.push(start);
         }
-        work.active.push(start);
-        work.hit_cells.push(i - start);
     }
     if work.active.is_empty() {
         return n as i32;
     }
-    let cells = work.active.len();
-    work.hits[..cells].fill(0);
     let (mut best, mut max_count) = (work.active[0], 0);
-    let cell_of = &work.cell_of;
+    let (vertices, cell_data) = (&*work.vertices, &*work.cell_data);
+    // Hit counts per cell start.
     let hits = &mut *work.hits;
-    let sizes = &*work.hit_cells;
-    // The distinct cells a row reaches, each listed on its first hit; at
-    // most `cells` of them.
+    for &start in work.active.iter() {
+        put!(hits, start, 0);
+    }
+    // The distinct cells a row reaches, each listed on its first hit.
     let reached = &mut *work.touched.storage;
     for &start in work.active.iter() {
         let mut listed = 0;
         for &v in row(graph, at!(lab, start) as usize) {
-            let cell = cell_of.get(v as usize);
+            let cell = cell_at(vertices, v as usize, base, n);
             if cell != n {
                 let h = at!(hits, cell);
                 if h == 0 {
@@ -1258,7 +1489,7 @@ fn target_cell(
         // nausparse counts the cells hit but not filled, as here.
         let mut count = 0;
         for &cell in &reached[..listed] {
-            count += usize::from(at!(hits, cell) < at!(sizes, cell));
+            count += usize::from(at!(hits, cell) < get!(cell_data, cell, END) - cell);
             put!(hits, cell, 0);
         }
         if count > max_count {
@@ -1315,25 +1546,30 @@ mod tests {
         let n = 5;
         let mut storage = vec![0; n * WORKSPACE_ARRAYS + 3];
         let mut work = SparseWorkspace::borrow(&mut storage, n);
-        work.cell_of.advance();
-        work.cell_of.set(2, 3);
-        assert_eq!(work.cell_of.get(2), 3);
-        assert_eq!(work.cell_of.get(1), n);
+        work.advance_cells();
+        work.set_cell(2, 3);
+        assert_eq!(work.cell(2), 3);
+        assert_eq!(work.cell(1), n);
         // A base this close to the top would overflow: the entries are
         // cleared and the base restarts, and old entries read as singletons.
-        *work.cell_of.base_slot = usize::MAX - n;
-        work.cell_of.advance();
-        assert_eq!(*work.cell_of.base_slot, n + 1);
-        assert!((0..n).all(|v| work.cell_of.get(v) == n));
-        work.cell_of.set(4, 0);
-        assert_eq!(work.cell_of.get(4), 0);
+        *work.cell_base_slot = usize::MAX - n;
+        work.advance_cells();
+        assert_eq!(*work.cell_base_slot, n + 1);
+        assert!((0..n).all(|v| work.cell(v) == n));
+        work.set_cell(4, 0);
+        assert_eq!(work.cell(4), 0);
 
         let base = work.advance_counts();
         work.counts[1] = base + 2;
+        work.cell_data[STRIDE + FILL] = base + 1;
         *work.count_base = usize::MAX - n;
         let base = work.advance_counts();
-        assert_eq!(base, n + 1);
-        assert!(work.counts.iter().all(|&c| c < base));
+        assert_eq!(base, n + 2);
+        assert!(base > dense(n));
+        assert!((0..n).all(|v| work.counts[v] < base));
+        assert!((0..n).all(|c| work.cell_data[STRIDE * c + FILL] < base));
+        // Restarting the counts leaves the interleaved cells alone.
+        assert_eq!(work.cell(4), 0);
     }
 
     #[test]
@@ -1341,12 +1577,12 @@ mod tests {
         let counts = [9, 7, 9, 8, 7, 100];
         let mut lab = [0u32, 1, 2, 3, 4];
         let (mut histogram, mut buffer) = ([0; 6], [0; 6]);
-        sort_by_counts(&mut lab, &counts, &mut histogram, &mut buffer);
+        sort_by_counts(&mut lab, |v| counts[v], &mut histogram, &mut buffer);
         let keys: Vec<_> = lab.iter().map(|&v| counts[v as usize]).collect();
         assert_eq!(keys, [7, 7, 8, 9, 9]);
         // A span wider than the slice falls back to a comparison sort.
         let mut lab = [5u32, 0, 1];
-        sort_by_counts(&mut lab, &counts, &mut histogram, &mut buffer);
+        sort_by_counts(&mut lab, |v| counts[v], &mut histogram, &mut buffer);
         assert_eq!(lab, [1, 0, 5]);
     }
 }

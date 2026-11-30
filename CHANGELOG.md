@@ -59,17 +59,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Sparse refinement handles only the vertices a splitter reaches, keeping
   each vertex's position and each cell's end, instead of walking every hit
   cell as nausparse does. Partitions, codes and search trees are still
-  nausparse's, so canonical graphs and node counts match C. Cell indices
-  and hit counts are stamped per call, fragments use a counting sort, and
-  the hot loops index without bounds checks under per-call invariant
-  checks. Neighbours are stored as `u32` (row offsets stay `usize`, so the
-  edge count is not limited), and `SparseCanonautManager::canonical_graph()`
-  writes the sorted canonical graph only when asked for. Against C
-  sparsenauty on the same input, with the graph validated once, large and
-  deep searches take 0.25–0.8 times C's time (random degree 8 at 10,000
-  vertices: 0.30×; 100 × 100 grid: 0.24×; Paley 401: 0.78×) and Paley 101
-  0.97×; small highly symmetric graphs (CFI, Hadamard, 100-cycles) take
-  1.1–1.25 times C's time.
+  nausparse's, so canonical graphs and node counts match C. Cell indices,
+  hit counts and per-cell tallies are stamped per call or splitter, the
+  per-vertex and per-cell fields refinement reads together are interleaved,
+  positions are refreshed only when a move needs them, and target-cell
+  selection reuses the cell index refinement has just built. Neighbours are
+  stored as `u32` (row offsets stay `usize`, so the edge count is not
+  limited), and `SparseCanonautManager::canonical_graph()` writes the
+  sorted canonical graph only when asked for. Against C sparsenauty on the
+  same input, with the graph validated once, every benchmark graph but
+  three runs in 0.24–0.98 times C's time (random degree 8 at 10,000
+  vertices: 0.30×; 100 × 100 grid: 0.24×; Paley 401: 0.81×); the CFI graph
+  over 10 vertices and the Hadamard graphs of order 16 and 32 take 1.02–1.10
+  times C's time.
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
   A larger differential tier covers random graphs and digraphs with loops up
