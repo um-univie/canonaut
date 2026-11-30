@@ -58,6 +58,13 @@ pub(crate) fn as_u32(words: &[usize]) -> &[u32] {
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * LANES) }
 }
 
+/// `words` viewed as u32s, for writing.
+#[inline(always)]
+fn as_u32_mut(words: &mut [usize]) -> &mut [u32] {
+    // SAFETY: as in `as_u32`; `words` is borrowed mutably and exclusively.
+    unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * LANES) }
+}
+
 /// The offsets and the neighbour storage (indexed from 0) of a packed graph
 /// with n vertices, for writing.
 pub(crate) fn split_packed_mut(packed: &mut [usize], n: usize) -> (&mut [usize], &mut [u32]) {
@@ -96,7 +103,7 @@ pub(crate) const DISPATCH_SPARSE: DispatchVec = DispatchVec {
 
 // Sparse-only scratch uses the existing graph-operation workspace. Keeping
 // GraphContext's layout unchanged avoids increasing dense managers' footprint.
-// A generation counter, two stamp bases and thirteen n-element arrays replace
+// A generation counter, two stamp bases and fourteen n-element arrays replace
 // nausparse's globals.
 //
 // The fields refinement reads together are interleaved, two words per
@@ -104,7 +111,7 @@ pub(crate) const DISPATCH_SPARSE: DispatchVec = DispatchVec {
 // With separate arrays the loops ran out of registers and reloaded their
 // pointers from the stack on every iteration. Hit counts stay a dense
 // array: a repeat hit touches nothing else.
-const WORKSPACE_ARRAYS: usize = 13;
+const WORKSPACE_ARRAYS: usize = 14;
 const VSTRIDE: usize = 2;
 const STRIDE: usize = 4;
 // Per vertex: its cell (stamped, see `cell_at`) and its position in lab
@@ -217,8 +224,9 @@ impl std::ops::DerefMut for WorkQueue<'_> {
 fn cell_at(vertices: &[usize], v: usize, base: usize, n: usize) -> usize {
     // Current entries are base + cell with cell < n; earlier ones are below
     // base, since each base exceeds the last by n + 1; singletons hold 0.
-    let slot = vget!(vertices, v, CELL);
-    if slot >= base { slot - base } else { n }
+    // An earlier entry wraps to n or more when the base is subtracted.
+    let cell = vget!(vertices, v, CELL).wrapping_sub(base);
+    cell.min(n)
 }
 
 struct SparseWorkspace<'a> {
@@ -239,6 +247,9 @@ struct SparseWorkspace<'a> {
     touched: WorkQueue<'a>,
     // Scratch for sorting a fragment (refinement).
     buffer: &'a mut [usize],
+    // The partition the last refinement produced, one `snapshot_entry` per
+    // position (n u32s, in the first half): see `patch_cells`.
+    snapshot: &'a mut [usize],
     epoch: &'a mut usize,
     cell_base_slot: &'a mut usize,
     cell_base: usize,
@@ -265,7 +276,8 @@ impl<'a> SparseWorkspace<'a> {
         let (hits, rest) = rest.split_at_mut(n);
         let (active, rest) = rest.split_at_mut(n);
         let (hit_cells, rest) = rest.split_at_mut(n);
-        let (touched, buffer) = rest.split_at_mut(n);
+        let (touched, rest) = rest.split_at_mut(n);
+        let (buffer, snapshot) = rest.split_at_mut(n);
         let cell_base = *cell_base_slot;
         let queue = |storage| WorkQueue { storage, len: 0 };
         Self {
@@ -278,6 +290,7 @@ impl<'a> SparseWorkspace<'a> {
             hit_cells: queue(hit_cells),
             touched: queue(touched),
             buffer,
+            snapshot,
             epoch,
             cell_base_slot,
             cell_base,
@@ -771,6 +784,141 @@ fn ensure_positions(
     }
 }
 
+// A position's snapshot entry: its vertex, and in the top bit whether it
+// closes its cell. Labels are below n <= 2^31.
+const CLOSES: u32 = 1 << 31;
+const PATCH_FACTOR: usize = 4;
+#[inline(always)]
+fn snapshot_entry(vertex: u32, ptn: u32, level: u32) -> u32 {
+    vertex | (u32::from(ptn <= level) << 31)
+}
+
+// Brings the cell index of the last refinement's partition, recorded in
+// `snapshot`, up to date with (lab, ptn) at `level`, when that partition
+// only differs from it by vertices swapped within cells and cells split, as
+// after an individualization. The differences are found 16 positions at a
+// time, so a call costs about n / 8 instructions plus the size of the split
+// cells, where indexing every cell costs a few per vertex. Returns false
+// otherwise, leaving an index that the caller rebuilds under a new base.
+#[inline(never)]
+fn patch_cells(lab: &[u32], ptn: &[u32], level: u32, work: &mut SparseWorkspace<'_>) -> bool {
+    const CHUNK: usize = 16;
+    let n = lab.len();
+    let base = work.cell_base;
+    let old = &as_u32(work.snapshot)[..n];
+    let moved = &mut *work.touched.storage;
+    let closed = &mut *work.hit_cells.storage;
+    let (mut moves, mut splits) = (0, 0);
+    let mut p = 0;
+    while p < n {
+        let width = CHUNK.min(n - p);
+        // Bit k: position p + k holds another vertex or closes a cell
+        // differently.
+        let mut changed = 0u32;
+        let (lanes, flags, was) = (&lab[p..p + width], &ptn[p..p + width], &old[p..p + width]);
+        if width == CHUNK {
+            for k in 0..CHUNK {
+                let now = snapshot_entry(at!(lanes, k), at!(flags, k), level);
+                changed |= u32::from(now != at!(was, k)) << k;
+            }
+        } else {
+            for k in 0..width {
+                let now = snapshot_entry(at!(lanes, k), at!(flags, k), level);
+                changed |= u32::from(now != at!(was, k)) << k;
+            }
+        }
+        while changed != 0 {
+            let q = p + changed.trailing_zeros() as usize;
+            changed &= changed - 1;
+            let (now, then) = (snapshot_entry(at!(lab, q), at!(ptn, q), level), at!(old, q));
+            if (now ^ then) & !CLOSES != 0 {
+                put!(moved, moves, q);
+                moves += 1;
+            }
+            if (now ^ then) & CLOSES != 0 {
+                if then & CLOSES != 0 {
+                    return false; // cells merged
+                }
+                put!(closed, splits, q);
+                splits += 1;
+            }
+        }
+        p += width;
+    }
+    let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
+    // A position's vertex may only change within a non-singleton cell. As
+    // both labs are permutations, every cell then keeps its vertices.
+    for &q in &moved[..moves] {
+        let slot = vget!(vertices, (at!(old, q) & !CLOSES) as usize, CELL);
+        if slot < base || vget!(vertices, at!(lab, q) as usize, CELL) != slot {
+            return false;
+        }
+    }
+    for &q in &moved[..moves] {
+        vset!(vertices, at!(lab, q) as usize, POS, q);
+    }
+    // Close a cell at each new boundary q, in order: [start, q] and
+    // [q + 1, end), restamping the second.
+    for &q in &closed[..splits] {
+        let slot = vget!(vertices, at!(lab, q) as usize, CELL);
+        if slot < base {
+            return false;
+        }
+        let start = slot - base;
+        let end = get!(cell_data, start, END);
+        let next = q + 1;
+        if next >= end {
+            return false;
+        }
+        set!(cell_data, start, END, next);
+        if next - start == 1 {
+            vset!(vertices, at!(lab, start) as usize, CELL, 0);
+        }
+        if end - next == 1 {
+            vset!(vertices, at!(lab, next) as usize, CELL, 0);
+        } else {
+            for r in next..end {
+                vset!(vertices, at!(lab, r) as usize, CELL, base + next);
+            }
+            set!(cell_data, next, END, end);
+            set!(cell_data, next, VALID, get!(cell_data, start, VALID));
+        }
+    }
+    true
+}
+
+// Whether the cell index describes (lab, ptn) at `level`: every vertex's
+// cell, every non-singleton cell's end, and the positions of cells whose
+// VALID is current.
+fn index_matches(lab: &[u32], ptn: &[u32], level: u32, work: &SparseWorkspace<'_>) -> bool {
+    let n = lab.len();
+    let base = work.cell_base;
+    let mut start = 0;
+    for p in 0..n {
+        let v = lab[p] as usize;
+        let single = ptn[p] <= level && (p == 0 || ptn[p - 1] <= level);
+        let cell = cell_at(work.vertices, v, base, n);
+        if single {
+            if cell != n {
+                return false;
+            }
+        } else {
+            let end = work.cell_data[STRIDE * start + END];
+            let valid = work.cell_data[STRIDE * start + VALID] == base;
+            if cell != start || (ptn[p] <= level && end != p + 1) {
+                return false;
+            }
+            if valid && work.vertices[VSTRIDE * v + POS] != p {
+                return false;
+            }
+        }
+        if ptn[p] <= level {
+            start = p + 1;
+        }
+    }
+    true
+}
+
 // Moves vertex `v` to lab position `target`, keeping POS lab's inverse.
 #[inline(always)]
 fn move_to(lab: &mut [u32], vertices: &mut [usize], v: usize, target: usize) {
@@ -1125,7 +1273,13 @@ fn count_hits(graph: &[usize], lab: &[u32], splitter: usize, work: &mut SparseWo
             if tally < base {
                 put!(hit_cells, hit, cell);
                 hit += 1;
+                if get!(cell_data, cell, END) - cell <= SMALL_CELL {
+                    set!(cell_data, cell, FILL, base);
+                    continue;
+                }
                 set!(cell_data, cell, FILL, base + 1);
+            } else if tally == base {
+                continue; // a small cell
             } else {
                 set!(cell_data, cell, FILL, tally + 1);
             }
@@ -1136,6 +1290,11 @@ fn count_hits(graph: &[usize], lab: &[u32], splitter: usize, work: &mut SparseWo
     work.hit_cells.len = hit;
     work.touched.len = reached;
 }
+
+// Cells of at most this many vertices are always split by a scan, so their
+// reached vertices are neither tallied nor listed: their FILL holds the
+// count base itself once hit.
+const SMALL_CELL: usize = 32;
 
 // Whether a cell of `size` vertices, `hit` of them reached, is split by one
 // scan rather than by moving the reached vertices.
@@ -1225,8 +1384,17 @@ fn refine(
     // Only non-singleton cells are recorded: their vertices' cells and
     // positions (only they ever move) and their ends. Stale entries read as
     // singletons, so the many singletons deep in the search cost one scan.
-    work.advance_cells();
-    {
+    // Most calls refine a cell of the partition the last call produced,
+    // just individualized: then that index is patched instead.
+    let patched = *work.refined_base == work.cell_base
+        && work.cell_base != 0
+        && level as usize > *work.refined_level
+        && PATCH_FACTOR * get!(work.cell_data, work.active[0], END).saturating_sub(work.active[0])
+            < n
+        && n <= CLOSES as usize
+        && patch_cells(lab, ptn, level, &mut work);
+    if !patched {
+        work.advance_cells();
         let base = work.cell_base;
         let (vertices, cell_data) = (&mut *work.vertices, &mut *work.cell_data);
         let mut i = 0;
@@ -1250,6 +1418,7 @@ fn refine(
             set!(cell_data, start, VALID, base);
         }
     }
+    debug_assert!(index_matches(lab, ptn, level, &work));
     if level <= 2
         && work.active.len() == 1
         && ptn[work.active[0]] <= level
@@ -1346,7 +1515,7 @@ fn refine(
                 let fill = get!(work.cell_data, start, FILL);
                 let scan = if fill >= base {
                     let end = get!(work.cell_data, start, END);
-                    mostly_hit(fill - base, end - start)
+                    fill == base || mostly_hit(fill - base, end - start)
                 } else {
                     fill == dense(n)
                 };
@@ -1382,6 +1551,10 @@ fn refine(
     }
     *work.refined_base = work.cell_base;
     *work.refined_level = level as usize;
+    let snapshot = as_u32_mut(work.snapshot);
+    for ((entry, &v), &p) in snapshot.iter_mut().zip(&*lab).zip(&*ptn) {
+        *entry = snapshot_entry(v, p, level);
+    }
     *code = cleanup(mash(longcode, *cells as i64)) as u32;
 }
 
@@ -1471,26 +1644,48 @@ fn target_cell(
     for &start in work.active.iter() {
         put!(hits, start, 0);
     }
-    // The distinct cells a row reaches, each listed on its first hit.
+    // Per row: count the hits on each non-singleton cell, then count the
+    // cells hit but not filled (as nausparse), clearing the hits. A short
+    // row is walked twice, as nausparse does; a long one lists the distinct
+    // cells it reaches on their first hit and then visits those.
+    const SHORT_ROW: usize = 8;
     let reached = &mut *work.touched.storage;
     for &start in work.active.iter() {
-        let mut listed = 0;
-        for &v in row(graph, at!(lab, start) as usize) {
-            let cell = cell_at(vertices, v as usize, base, n);
-            if cell != n {
-                let h = at!(hits, cell);
-                if h == 0 {
-                    put!(reached, listed, cell);
-                    listed += 1;
-                }
-                put!(hits, cell, h + 1);
-            }
-        }
-        // nausparse counts the cells hit but not filled, as here.
+        let row = row(graph, at!(lab, start) as usize);
         let mut count = 0;
-        for &cell in &reached[..listed] {
-            count += usize::from(at!(hits, cell) < get!(cell_data, cell, END) - cell);
-            put!(hits, cell, 0);
+        if row.len() <= SHORT_ROW {
+            for &v in row {
+                // Entries below the base wrap to n or more (see `cell_at`).
+                let cell = vget!(vertices, v as usize, CELL).wrapping_sub(base);
+                if cell < n {
+                    put!(hits, cell, at!(hits, cell) + 1);
+                }
+            }
+            for &v in row {
+                let cell = vget!(vertices, v as usize, CELL).wrapping_sub(base);
+                if cell < n {
+                    let h = at!(hits, cell);
+                    count += usize::from(h != 0 && h < get!(cell_data, cell, END) - cell);
+                    put!(hits, cell, 0);
+                }
+            }
+        } else {
+            let mut listed = 0;
+            for &v in row {
+                let cell = vget!(vertices, v as usize, CELL).wrapping_sub(base);
+                if cell < n {
+                    let h = at!(hits, cell);
+                    if h == 0 {
+                        put!(reached, listed, cell);
+                        listed += 1;
+                    }
+                    put!(hits, cell, h + 1);
+                }
+            }
+            for &cell in &reached[..listed] {
+                count += usize::from(at!(hits, cell) < get!(cell_data, cell, END) - cell);
+                put!(hits, cell, 0);
+            }
         }
         if count > max_count {
             max_count = count;
@@ -1544,7 +1739,7 @@ mod tests {
     #[test]
     fn stamp_bases_restart_cleanly_before_overflowing() {
         let n = 5;
-        let mut storage = vec![0; n * WORKSPACE_ARRAYS + 3];
+        let mut storage = vec![0; n * WORKSPACE_ARRAYS + HEADER];
         let mut work = SparseWorkspace::borrow(&mut storage, n);
         work.advance_cells();
         work.set_cell(2, 3);
@@ -1570,6 +1765,134 @@ mod tests {
         assert!((0..n).all(|c| work.cell_data[STRIDE * c + FILL] < base));
         // Restarting the counts leaves the interleaved cells alone.
         assert_eq!(work.cell(4), 0);
+    }
+
+    // Refines (lab, ptn) at `level` from the active cells `starts`, returning
+    // the cells (as sorted vertex sets), the cell count and the code.
+    fn refine_with(
+        graph: &[usize],
+        context: &mut GraphContext,
+        lab: &mut [u32],
+        ptn: &mut [u32],
+        level: u32,
+        starts: &[usize],
+    ) -> (Vec<Vec<u32>>, u32, u32) {
+        let n = lab.len();
+        let mut active = vec![0usize; n.div_ceil(usize::BITS as usize)];
+        for &start in starts {
+            active.set_bit(start);
+        }
+        let mut cells = 1 + (0..n - 1).filter(|&i| ptn[i] <= level).count() as u32;
+        let (mut count, mut code) = (vec![0; n], 0);
+        let m = active.len() as u32;
+        prepare_workspace(context, n);
+        refine(
+            graph,
+            lab,
+            ptn,
+            level as i32,
+            &mut cells,
+            &mut count,
+            &mut active,
+            &mut code,
+            m,
+            n as u32,
+            context,
+        );
+        let mut parts = vec![];
+        let mut start = 0;
+        for i in 0..n {
+            if ptn[i] <= level {
+                let mut part = lab[start..=i].to_vec();
+                part.sort_unstable();
+                parts.push(part);
+                start = i + 1;
+            }
+        }
+        (parts, cells, code)
+    }
+
+    #[test]
+    fn patched_cell_index_matches_a_fresh_one() {
+        // Two disjoint 20-vertex paths: refinement leaves cells of four
+        // vertices (the same distance from an end), small enough to patch.
+        let n = 40;
+        let mut rows = vec![vec![]; n];
+        for v in 0..n {
+            if v % 20 != 19 {
+                rows[v].push(v as u32 + 1);
+                rows[v + 1].push(v as u32);
+            }
+        }
+        let edges: usize = rows.iter().map(Vec::len).sum();
+        let mut graph = vec![0; packed_len(n, edges)];
+        let (offsets, neighbours) = split_packed_mut(&mut graph, n);
+        let mut next = 0;
+        for (v, row) in rows.iter_mut().enumerate() {
+            row.sort_unstable();
+            offsets[v] = neighbour_base(n) + next;
+            neighbours[next..next + row.len()].copy_from_slice(row);
+            next += row.len();
+        }
+        offsets[n] = neighbour_base(n) + next;
+
+        let mut shared = GraphContext::new(n);
+        let check =
+            |shared: &mut GraphContext, lab: &[u32], ptn: &[u32], level, starts: &[usize]| {
+                let (mut lab1, mut ptn1) = (lab.to_vec(), ptn.to_vec());
+                let (mut lab2, mut ptn2) = (lab.to_vec(), ptn.to_vec());
+                let got = refine_with(&graph, shared, &mut lab1, &mut ptn1, level, starts);
+                let want = refine_with(
+                    &graph,
+                    &mut GraphContext::new(n),
+                    &mut lab2,
+                    &mut ptn2,
+                    level,
+                    starts,
+                );
+                assert_eq!(got, want);
+                (lab1, ptn1)
+            };
+        let lab: Vec<u32> = (0..n as u32).collect();
+        let mut ptn = vec![u32::MAX; n];
+        ptn[n - 1] = 0;
+        let (lab, ptn) = check(&mut shared, &lab, &ptn, 1, &[0]);
+        // The first non-singleton cell, and an individualization of its last
+        // vertex at level 2, as nauty's breakout does (a rotation).
+        let start = (0..n)
+            .find(|&i| ptn[i] > 1 && (i == 0 || ptn[i - 1] <= 1))
+            .unwrap();
+        let mut individualized = (lab.clone(), ptn.clone());
+        let end = (start..n).find(|&i| ptn[i] <= 1).unwrap();
+        individualized.0[start..=end].rotate_right(1);
+        individualized.1[start] = 2;
+        let slot = shared.dense_workspace[1];
+        let (lab2, ptn2) = check(
+            &mut shared,
+            &individualized.0,
+            &individualized.1,
+            2,
+            &[start],
+        );
+        // Patched: the cell index kept its base.
+        assert_eq!(shared.dense_workspace[1], slot);
+        // Not a refinement of that result: two vertices of different cells
+        // swapped, with a boundary added. The index must be rebuilt.
+        let cells: Vec<usize> = (0..n)
+            .filter(|&i| ptn2[i] > 2 && (i == 0 || ptn2[i - 1] <= 2))
+            .collect();
+        assert!(cells.len() >= 2);
+        let (mut lab3, mut ptn3) = (lab2.clone(), ptn2.clone());
+        lab3.swap(cells[0], cells[1]);
+        ptn3[cells[0]] = 3;
+        check(&mut shared, &lab3, &ptn3, 3, &[cells[0]]);
+        // And a coarser partition at a deeper level: cells merged.
+        let mut ptn4 = ptn2.clone();
+        for p in ptn4.iter_mut().take(n - 1) {
+            *p = u32::MAX;
+        }
+        ptn4[0] = 4;
+        check(&mut shared, &lab2, &ptn4, 4, &[0]);
     }
 
     #[test]
