@@ -1,9 +1,9 @@
 //! Sparse nauty 2.8.9 graph operations (nausparse.c, Brendan McKay).
 //!
 //! The shared search treats graph slices as opaque dispatch arguments. This
-//! backend packs CSR into `n + 1` absolute offsets followed by neighbor IDs.
-//! Input rows are sorted and duplicate-free; canonical rows need not be sorted
-//! until export. This keeps both input and output O(n + e), without changing the
+//! backend packs CSR into `n + 1` row offsets followed by `u32` neighbor IDs
+//! (see `LANES`). Input rows are sorted and duplicate-free; canonical rows
+//! need not be sorted until export. This keeps both input and output O(n + e), without changing the
 //! dense dispatch ABI or interpreting a Rust struct through a pointer cast.
 
 use crate::consts::ALGORITHM_INFINITY;
@@ -32,16 +32,54 @@ macro_rules! put {
     }};
 }
 
-/// Row `v` without bounds checks. `graph` must be a packed graph as built by
-/// the sparse manager: `v < n`, offsets nondecreasing and within the slice.
-/// Both the input packing and `update_canonical_graph` guarantee this.
+// Neighbour IDs are u32 (as nausparse's `int *e`) and row offsets usize
+// (its `size_t *v`), so the edge count is not limited to 2^32. The packed
+// graph is one usize slice for the dispatch ABI: n + 1 offsets, then the
+// neighbours, LANES to a word. Offsets index the whole slice viewed as u32.
+const LANES: usize = size_of::<usize>() / size_of::<u32>();
+const _: () = assert!(LANES * size_of::<u32>() == size_of::<usize>());
+
+/// The u32 index of the first neighbour of a packed graph with n vertices.
+pub(crate) const fn neighbour_base(n: usize) -> usize {
+    (n + 1) * LANES
+}
+
+/// Words a packed graph with n vertices and `edges` neighbour entries needs.
+pub(crate) fn packed_len(n: usize, edges: usize) -> usize {
+    (n + 1)
+        .checked_add(edges.div_ceil(LANES))
+        .expect("sparse storage size overflow")
+}
+
+/// `words` viewed as u32s, LANES to a word.
 #[inline(always)]
-fn row(graph: &[usize], v: usize) -> &[usize] {
+pub(crate) fn as_u32(words: &[usize]) -> &[u32] {
+    // SAFETY: u32 has no invalid bit patterns and its alignment divides
+    // usize's; the view covers exactly the same initialised bytes.
+    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * LANES) }
+}
+
+/// The offsets and the neighbour storage (indexed from 0) of a packed graph
+/// with n vertices, for writing.
+pub(crate) fn split_packed_mut(packed: &mut [usize], n: usize) -> (&mut [usize], &mut [u32]) {
+    let (offsets, tail) = packed.split_at_mut(n + 1);
+    let len = tail.len() * LANES;
+    // SAFETY: as in `as_u32`; `tail` is borrowed mutably and exclusively.
+    let tail = unsafe { std::slice::from_raw_parts_mut(tail.as_mut_ptr().cast(), len) };
+    (offsets, tail)
+}
+
+/// Row `v` without bounds checks. `graph` must be a packed graph as built by
+/// the sparse manager: `v < n`, offsets nondecreasing and within the u32
+/// view. Both the input packing and `update_canonical_graph` guarantee this.
+#[inline(always)]
+fn row(graph: &[usize], v: usize) -> &[u32] {
     let start = at!(graph, v);
     let end = at!(graph, v + 1);
-    debug_assert!(start <= end && end <= graph.len());
-    // SAFETY: the packed layout keeps start <= end <= graph.len().
-    unsafe { graph.get_unchecked(start..end) }
+    let words = as_u32(graph);
+    debug_assert!(start <= end && end <= words.len());
+    // SAFETY: the packed layout keeps start <= end <= words.len().
+    unsafe { words.get_unchecked(start..end) }
 }
 
 pub(crate) const DISPATCH_SPARSE: DispatchVec = DispatchVec {
@@ -253,13 +291,15 @@ pub(crate) fn export_canonical(
     output: &mut crate::structs::SparseGraph,
     fill: &mut Vec<usize>,
 ) {
-    let edges = canonical.len() - (n + 1);
+    let base = neighbour_base(n);
+    // The search writes no offsets for the empty graph.
+    let edges = if n == 0 { 0 } else { canonical[n] - base };
     output.number_of_vertices = n as u32;
     output.number_of_directed_edges = edges;
     output.edge_indices.clear();
     output
         .edge_indices
-        .extend(canonical[..n].iter().map(|&o| o - (n + 1)));
+        .extend(canonical[..n].iter().map(|&o| o - base));
     output.vertex_out_degrees.clear();
     output
         .vertex_out_degrees
@@ -268,10 +308,7 @@ pub(crate) fn export_canonical(
     output.weights = None;
     let adjacency = &mut output.adjacency_list[..];
     if directed {
-        adjacency
-            .iter_mut()
-            .zip(&canonical[n + 1..])
-            .for_each(|(slot, &w)| *slot = w as u32);
+        adjacency.copy_from_slice(&as_u32(canonical)[base..base + edges]);
         for v in 0..n {
             let start = output.edge_indices[v];
             let degree = output.vertex_out_degrees[v] as usize;
@@ -284,17 +321,13 @@ pub(crate) fn export_canonical(
         // within adjacency, and every w is a vertex below n.
         for v in 0..n {
             for &w in row(canonical, v) {
+                let w = w as usize;
                 let slot = at!(fill, w);
                 put!(adjacency, slot, v as u32);
                 put!(fill, w, slot + 1);
             }
         }
     }
-}
-
-#[inline]
-pub(crate) fn neighbors(graph: &[usize], v: usize) -> &[usize] {
-    &graph[graph[v]..graph[v + 1]]
 }
 
 // nauty's isautom_sg: mark the images of i's neighbours, then check that
@@ -331,10 +364,10 @@ fn is_automorphism(
         let epoch = *work.epoch;
         let marks = &mut *work.marks;
         for &v in row_i {
-            put!(marks, at!(p, v) as usize, epoch);
+            put!(marks, at!(p, v as usize) as usize, epoch);
         }
         for &w in image {
-            if at!(marks, w) != epoch {
+            if at!(marks, w as usize) != epoch {
                 return false;
             }
         }
@@ -374,11 +407,11 @@ fn test_canonical_labeling(
         let marks = &mut *work.marks;
         let position = &*work.pos;
         for &v in canon_row {
-            put!(marks, v, epoch);
+            put!(marks, v as usize, epoch);
         }
         let mut minimum = n;
         for &v in graph_row {
-            let k = at!(position, v);
+            let k = at!(position, v as usize);
             if at!(marks, k) == epoch {
                 put!(marks, k, 0);
             } else {
@@ -388,7 +421,7 @@ fn test_canonical_labeling(
         if minimum != n {
             return if canon_row
                 .iter()
-                .any(|&k| at!(marks, k) == epoch && k < minimum)
+                .any(|&k| at!(marks, k as usize) == epoch && (k as usize) < minimum)
             {
                 -1
             } else {
@@ -418,17 +451,19 @@ fn update_canonical_graph(
         inverse[v as usize] = i;
     }
     let start = same_rows as usize;
-    let mut next = if start == 0 { n + 1 } else { canonical[start] };
+    let base = neighbour_base(n);
+    let (offsets, neighbours) = split_packed_mut(canonical, n);
+    let mut next = if start == 0 { base } else { offsets[start] };
     // `next` stays in bounds only while lab has no repeats, which this
     // function does not check, so its writes stay checked.
-    for i in start..n {
-        canonical[i] = next;
-        for &v in row(graph, at!(lab, i) as usize) {
-            canonical[next] = at!(inverse, v);
+    for (offset, &u) in offsets[start..n].iter_mut().zip(&lab[start..]) {
+        *offset = next;
+        for &v in row(graph, u as usize) {
+            neighbours[next - base] = at!(inverse, v as usize) as u32;
             next += 1;
         }
     }
-    canonical[n] = next;
+    offsets[n] = next;
 }
 
 fn distances(graph: &[usize], root: usize, hits: &mut [usize], queue: &mut WorkQueue<'_>) {
@@ -445,6 +480,7 @@ fn distances(graph: &[usize], root: usize, hits: &mut [usize], queue: &mut WorkQ
         head += 1;
         let next = at!(hits, v) + 1;
         for &w in row(graph, v) {
+            let w = w as usize;
             if at!(hits, w) == n {
                 put!(hits, w, next);
                 put!(order, tail, w);
@@ -831,6 +867,24 @@ fn sort_by_counts(
     }
 }
 
+// Hit cells, usually a handful: insertion sort, as nauty's sortints does
+// below its partition threshold.
+fn sort_cells(cells: &mut [usize]) {
+    if cells.len() > 12 {
+        cells.sort_unstable();
+        return;
+    }
+    for i in 1..cells.len() {
+        let c = at!(cells, i);
+        let mut j = i;
+        while j > 0 && at!(cells, j - 1) > c {
+            put!(cells, j, at!(cells, j - 1));
+            j -= 1;
+        }
+        put!(cells, j, c);
+    }
+}
+
 fn insertion_sort_by_hits(lab: &mut [u32], hits: &[usize]) {
     for i in 1..lab.len() {
         let v = at!(lab, i);
@@ -848,12 +902,15 @@ fn insertion_sort_by_hits(lab: &mut [u32], hits: &[usize]) {
 /// or n. Scans 16 entries at a time, so long singleton runs stay cheap.
 #[inline]
 fn next_open(ptn: &[u32], mut i: usize, level: u32) -> usize {
-    // Short runs are common between small cells: step through a few first.
-    for _ in 0..8 {
-        match ptn.get(i) {
-            Some(&p) if p <= level => i += 1,
-            _ => return i.min(ptn.len()),
+    // Runs of singletons are mostly short: step through them, and switch to
+    // 16-wide vector checks only for a long one (deep in a search).
+    let n = ptn.len();
+    let scalar_end = n.min(i + 32);
+    while i < scalar_end {
+        if at!(ptn, i) > level {
+            return i;
         }
+        i += 1;
     }
     while let Some(chunk) = ptn.get(i..i + 16) {
         if chunk.iter().copied().fold(0, u32::max) > level {
@@ -861,7 +918,7 @@ fn next_open(ptn: &[u32], mut i: usize, level: u32) -> usize {
         }
         i += 16;
     }
-    while i < ptn.len() && ptn[i] <= level {
+    while i < n && at!(ptn, i) <= level {
         i += 1;
     }
     i
@@ -982,6 +1039,7 @@ fn refine(
             // cell; a row holds each neighbour once.
             let vertex = at!(lab, splitter) as usize;
             for &v in row(graph, vertex) {
+                let v = v as usize;
                 let cell = work.cell_of.get(v);
                 if cell == n {
                     continue;
@@ -995,7 +1053,7 @@ fn refine(
                 put!(work.cell_fill, cell, target);
                 move_to(lab, work.pos, v, target);
             }
-            work.hit_cells.sort_unstable();
+            sort_cells(&mut work.hit_cells);
             longcode = mash(longcode, work.hit_cells.len() as i64);
             for h in 0..work.hit_cells.len() {
                 let start = work.hit_cells[h];
@@ -1034,6 +1092,7 @@ fn refine(
             let splitter_end = at!(work.cell_end, splitter);
             for p in splitter..splitter_end {
                 for &v in row(graph, at!(lab, p) as usize) {
+                    let v = v as usize;
                     let h = at!(work.counts, v);
                     if h >= base {
                         put!(work.counts, v, h + 1);
@@ -1076,7 +1135,7 @@ fn refine(
                     }
                 }
             }
-            work.hit_cells.sort_unstable();
+            sort_cells(&mut work.hit_cells);
             longcode = mash(longcode, work.hit_cells.len() as i64);
             for h in 0..work.hit_cells.len() {
                 let start = work.hit_cells[h];
@@ -1186,7 +1245,7 @@ fn target_cell(
     for &start in work.active.iter() {
         let mut listed = 0;
         for &v in row(graph, at!(lab, start) as usize) {
-            let cell = cell_of.get(v);
+            let cell = cell_of.get(v as usize);
             if cell != n {
                 let h = at!(hits, cell);
                 if h == 0 {
@@ -1238,7 +1297,8 @@ pub(crate) fn adjacencies(
     for i in 0..n as usize {
         let vweight = weights[i] as u32 ^ FUZZ1[weights[i] & 3];
         let mut wweight = 0;
-        for &v in neighbors(graph, i) {
+        for &v in row(graph, i) {
+            let v = v as usize;
             wweight = (wweight + (weights[v] as u32 ^ FUZZ2[weights[v] & 3])) & 0o77777;
             invariant[v] = (invariant[v] + vweight) & 0o77777;
         }

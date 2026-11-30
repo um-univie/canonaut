@@ -62,10 +62,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nausparse's, so canonical graphs and node counts match C. Cell indices
   and hit counts are stamped per call, fragments use a counting sort, and
   the hot loops index without bounds checks under per-call invariant
-  checks. Against C sparsenauty on the same input, large and deep searches
-  take 0.3–0.9 times C's time (random degree 8 at 10,000 vertices: 0.33×;
-  100 × 100 grid: 0.29×) when the graph is validated once; graphs of up to
-  a few hundred vertices take 1.05–1.25 times C's time.
+  checks. Neighbours are stored as `u32` (row offsets stay `usize`, so the
+  edge count is not limited), and `SparseCanonautManager::canonical_graph()`
+  writes the sorted canonical graph only when asked for. Against C
+  sparsenauty on the same input, with the graph validated once, large and
+  deep searches take 0.25–0.8 times C's time (random degree 8 at 10,000
+  vertices: 0.30×; 100 × 100 grid: 0.24×; Paley 401: 0.78×) and Paley 101
+  0.97×; small highly symmetric graphs (CFI, Hadamard, 100-cycles) take
+  1.1–1.25 times C's time.
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
   A larger differential tier covers random graphs and digraphs with loops up

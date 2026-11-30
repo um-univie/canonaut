@@ -87,13 +87,12 @@ impl ValidatedSparseGraph {
 /// let mut manager = SparseCanonautManager::new(4).with_canonization();
 /// manager.canonize_graph(&graph);
 /// assert_eq!(manager.statistics().group_size1, 8.0);
-/// assert_eq!(manager.canonical_graph.number_of_directed_edges, 8);
+/// assert_eq!(manager.canonical_graph().number_of_directed_edges, 8);
 /// ```
 pub struct SparseCanonautManager {
-    /// Canonical graph from the last successful call with canonicalization
-    /// enabled. Rows are sorted. For colored isomorphism keys, also compare
-    /// `colors[labeling[i]]`; adjacency alone does not encode vertex colors.
-    pub canonical_graph: SparseGraph,
+    canonical_graph: SparseGraph,
+    // Order of the result in `canonical` not yet written to canonical_graph.
+    pending_export: Option<usize>,
     labeling: Vec<u32>,
     partition: Vec<u32>,
     orbits: Vec<u32>,
@@ -125,6 +124,7 @@ impl SparseCanonautManager {
         crate::sparse::prepare_workspace(&mut context, number_of_vertices);
         Self {
             canonical_graph: SparseGraph::default(),
+            pending_export: None,
             labeling: vec![0; number_of_vertices],
             partition: vec![0; number_of_vertices],
             orbits: vec![0; number_of_vertices],
@@ -181,8 +181,31 @@ impl SparseCanonautManager {
         &self.orbits
     }
 
-    /// Moves out the canonical graph. The next call recreates its buffers.
+    /// Canonical graph from the last call with canonicalization enabled, or
+    /// an empty graph if there was none or it failed. Rows are sorted. For
+    /// colored isomorphism keys, also compare `colors[labeling[i]]`;
+    /// adjacency alone does not encode vertex colors.
+    ///
+    /// The search keeps the canonical graph in its own packed form; it is
+    /// written out here, on first request, in O(n + e), so calls that need
+    /// only the labeling, orbits or group skip that work.
+    pub fn canonical_graph(&mut self) -> &SparseGraph {
+        if let Some(n) = self.pending_export.take() {
+            crate::sparse::export_canonical(
+                &self.canonical,
+                n,
+                self.directed,
+                &mut self.canonical_graph,
+                &mut self.validation_order,
+            );
+        }
+        &self.canonical_graph
+    }
+
+    /// Moves out the canonical graph (see [`Self::canonical_graph`]). The next
+    /// call recreates its buffers.
     pub fn take_canonical_graph(&mut self) -> SparseGraph {
+        self.canonical_graph();
         std::mem::take(&mut self.canonical_graph)
     }
 
@@ -361,20 +384,19 @@ impl SparseCanonautManager {
             &mut self.context,
             observer,
         );
-        if self.options.get_canonical && self.statistics.error_status_code == 0 {
-            crate::sparse::export_canonical(
-                &self.canonical,
-                n,
-                self.directed,
-                &mut self.canonical_graph,
-                &mut self.validation_order,
-            );
+        if self.options.get_canonical {
+            if self.statistics.error_status_code == 0 {
+                self.pending_export = Some(n);
+            } else {
+                self.pending_export = None;
+                self.canonical_graph = SparseGraph::default();
+            }
         }
     }
 }
 
-/// Checks `graph` and writes its packed form (n + 1 row offsets, then
-/// neighbours, rows sorted) to `packed`; `scratch` is a reusable buffer.
+/// Checks `graph` and writes its packed form (n + 1 row offsets, then u32
+/// neighbours, rows sorted; see `crate::sparse::split_packed_mut`) to `packed`; `scratch` is a reusable buffer.
 /// Returns whether the graph has a loop. Panics on invalid input, as
 /// documented on [`SparseCanonautManager::canonize_graph`].
 fn pack(
@@ -438,27 +460,26 @@ fn pack(
             end = graph.edge_indices[v] + graph.vertex_out_degrees[v] as usize;
         }
     }
-    let total = (n + 1)
-        .checked_add(edges)
-        .expect("sparse storage size overflow");
-    packed.resize(total, 0);
-    let mut next = n + 1;
+    packed.resize(crate::sparse::packed_len(n, edges), 0);
+    let base = crate::sparse::neighbour_base(n);
+    let (offsets, neighbours) = crate::sparse::split_packed_mut(packed, n);
+    let mut next = 0;
     let mut has_loops = false;
-    packed[0] = next;
+    offsets[0] = base;
     let limit = n as u32;
     for v in 0..n {
         let degree = graph.vertex_out_degrees[v] as usize;
         if degree != 0 {
             let start = graph.edge_indices[v];
             let source = &graph.adjacency_list[start..start + degree];
-            let target = &mut packed[next..next + degree];
+            let target = &mut neighbours[next..next + degree];
             // One branch-free pass: every neighbour in range, the row
             // strictly increasing (sorted, no repeats), and whether it holds
             // v itself. `least` is the smallest value the next entry may take.
             let (mut outside, mut unsorted, mut has_loop) = (false, false, false);
             let mut least = 0u32;
             for (slot, &w) in target.iter_mut().zip(source) {
-                *slot = w as usize;
+                *slot = w;
                 outside |= w >= limit;
                 has_loop |= w as usize == v;
                 unsorted |= w < least;
@@ -476,28 +497,29 @@ fn pack(
             }
             next += degree;
         }
-        packed[v + 1] = next;
+        offsets[v + 1] = base + next;
     }
     if !directed {
         // Visiting v in increasing order, v must be the next unread entry
         // of each sorted neighbour row; every row must then be used up.
-        // O(n + e), with the rows' cursors in the validation buffer.
+        // O(n + e), with the rows' cursors (indices into `neighbours`) in
+        // the validation buffer.
         let cursor = &mut *scratch;
         cursor.clear();
-        cursor.extend_from_slice(&packed[..n]);
-        let packed = &packed[..];
+        cursor.extend(offsets[..n].iter().map(|&o| o - base));
+        let (offsets, neighbours) = (&*offsets, &*neighbours);
         for v in 0..n {
-            for index in packed[v]..packed[v + 1] {
-                // SAFETY: the offsets above are nondecreasing from n + 1 to
-                // packed.len(), so `index` is in bounds; every entry w < n
-                // was checked above, so cursor[w] and packed[w + 1] are too;
-                // and position < packed[w + 1] <= packed.len() is checked
-                // before packed[position] is read.
+            for index in offsets[v] - base..offsets[v + 1] - base {
+                // SAFETY: the offsets above are nondecreasing from base to
+                // base + edges <= base + neighbours.len(), so `index` is in
+                // bounds; every entry w < n was checked above, so cursor[w]
+                // and offsets[w + 1] are too; and position < offsets[w + 1]
+                // - base is checked before neighbours[position] is read.
                 let symmetric = unsafe {
-                    let w = *packed.get_unchecked(index);
+                    let w = *neighbours.get_unchecked(index) as usize;
                     let position = *cursor.get_unchecked(w);
-                    let ok = position < *packed.get_unchecked(w + 1)
-                        && *packed.get_unchecked(position) == v;
+                    let ok = position < *offsets.get_unchecked(w + 1) - base
+                        && *neighbours.get_unchecked(position) as usize == v;
                     *cursor.get_unchecked_mut(w) = position + 1;
                     ok
                 };

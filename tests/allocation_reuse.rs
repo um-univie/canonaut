@@ -78,18 +78,26 @@ fn warmed_sparse_colored_directed_and_changing_orders_do_not_allocate() {
         .with_canonization();
     for _ in 0..2 {
         manager.canonize_graph(&large);
+        manager.canonical_graph();
         manager.canonize_graph_with_colors(&small, &colors);
+        manager.canonical_graph();
         manager.canonize_graph(&empty);
+        manager.canonical_graph();
     }
     let validated = canonaut::structs::ValidatedSparseGraph::new_directed(&large);
     manager.canonize_validated(&validated);
+    manager.canonical_graph();
     REQUESTS.with(|n| n.set(0));
     TRACK.with(|track| track.set(true));
     for _ in 0..10 {
         manager.canonize_graph(&large);
+        manager.canonical_graph();
         manager.canonize_graph_with_colors(&small, &colors);
+        manager.canonical_graph();
         manager.canonize_graph(&empty);
+        manager.canonical_graph();
         manager.canonize_validated(&validated);
+        manager.canonical_graph();
     }
     TRACK.with(|track| track.set(false));
     assert_eq!(REQUESTS.with(Cell::get), 0);
@@ -105,11 +113,12 @@ fn sparse_search_has_a_linear_allocation_budget() {
     TRACK.with(|track| track.set(true));
     let mut manager = SparseCanonautManager::new(n).with_canonization();
     manager.canonize_graph_with_colors(&graph, &colors);
+    manager.canonical_graph();
     TRACK.with(|track| track.set(false));
     // Includes construction, reusable workspaces, and canonical output. A
     // single n*n bit matrix would exceed this budget, even on 32-bit targets.
     assert!(BYTES.with(Cell::get) < n * 1024);
-    assert_eq!(manager.canonical_graph, graph);
+    assert_eq!(*manager.canonical_graph(), graph);
 }
 
 #[test]

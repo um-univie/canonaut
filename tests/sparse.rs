@@ -101,7 +101,7 @@ fn permutation_invariance_groups_and_generators_across_word_boundaries() {
                                 }
                             }
                         });
-                        let canonical = sparse.canonical_graph.clone();
+                        let canonical = sparse.canonical_graph().clone();
                         // Check that the reported labeling actually maps the input
                         // to the reported canonical adjacency.
                         for i in 0..n {
@@ -152,7 +152,7 @@ fn permutation_invariance_groups_and_generators_across_word_boundaries() {
                         } else {
                             sparse.canonize_graph(&permuted);
                         }
-                        assert_eq!(canonical, sparse.canonical_graph);
+                        assert_eq!(&canonical, sparse.canonical_graph());
                     }
                 }
             }
@@ -225,7 +225,7 @@ fn sparse_digraph_invariant_matches_nauty_289_regression() {
         let neighbors: Vec<_> = (0..33u32)
             .filter(|w| row & (1u64 << (63 - w)) != 0)
             .collect();
-        assert_eq!(manager.canonical_graph.neighbors(v), neighbors);
+        assert_eq!(manager.canonical_graph().neighbors(v), neighbors);
     }
 }
 
@@ -239,15 +239,15 @@ fn constructors_loops_empty_and_public_output_reuse() {
     assert_eq!(manager.statistics().group_size1, 1.);
     let canon = manager.take_canonical_graph();
     manager.canonize_graph(&graph);
-    assert_eq!(canon, manager.canonical_graph);
-    manager.canonical_graph = SparseGraph::default();
+    assert_eq!(&canon, manager.canonical_graph());
+    manager.take_canonical_graph();
     manager.canonize_graph(&graph);
-    assert_eq!(canon, manager.canonical_graph);
+    assert_eq!(&canon, manager.canonical_graph());
     let plain = SparseGraph::from_edges(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
     manager.canonize_graph(&plain);
     assert_eq!(manager.statistics().group_size1, 8.);
     manager.canonize_graph_with_colors(&SparseGraph::new(0), &[]);
-    assert_eq!(manager.canonical_graph, SparseGraph::default());
+    assert_eq!(*manager.canonical_graph(), SparseGraph::default());
     assert!(manager.labeling().is_empty());
     assert!(manager.orbits().is_empty());
     assert_eq!(manager.statistics().group_size1, 1.);
@@ -257,7 +257,7 @@ fn constructors_loops_empty_and_public_output_reuse() {
     let mut group_only = SparseCanonautManager::new(4);
     group_only.canonize_graph(&plain);
     assert_eq!(group_only.statistics().group_size1, 8.);
-    assert_eq!(group_only.canonical_graph, SparseGraph::default());
+    assert_eq!(*group_only.canonical_graph(), SparseGraph::default());
 }
 
 #[test]
@@ -272,9 +272,9 @@ fn unsorted_rows_gaps_and_unused_offsets_are_accepted() {
     };
     let mut manager = SparseCanonautManager::new(4).with_canonization();
     manager.canonize_graph(&graph);
-    let canon = manager.canonical_graph.clone();
+    let canon = manager.canonical_graph().clone();
     manager.canonize_graph(&SparseGraph::from_edges(4, &[(0, 1), (0, 2)]));
-    assert_eq!(canon, manager.canonical_graph);
+    assert_eq!(&canon, manager.canonical_graph());
     assert_eq!(graph.neighbors(0), &[2, 1]);
 }
 
@@ -341,7 +341,7 @@ fn large_sparse_graph_does_not_require_a_dense_matrix() {
     let colors: Vec<_> = (0..n as u32).collect();
     let mut manager = SparseCanonautManager::new(n).with_canonization();
     manager.canonize_graph_with_colors(&graph, &colors);
-    assert_eq!(manager.canonical_graph, graph);
+    assert_eq!(*manager.canonical_graph(), graph);
     assert_eq!(manager.statistics().number_of_orbits, n as u32);
 }
 
@@ -398,14 +398,14 @@ fn validated_graphs_give_the_same_results_as_raw_calls() {
             assert_eq!(raw_generators, checked_generators);
             assert_eq!(raw.labeling(), checked.labeling());
             assert_eq!(raw.orbits(), checked.orbits());
-            assert_eq!(raw.canonical_graph, checked.canonical_graph);
+            assert_eq!(raw.canonical_graph(), checked.canonical_graph());
         }
         raw.canonize_graph_with_colors(graph, &colors);
         checked.canonize_validated_with_colors(&validated, &colors);
-        assert_eq!(raw.canonical_graph, checked.canonical_graph);
+        assert_eq!(raw.canonical_graph(), checked.canonical_graph());
         raw.canonize_graph(graph);
         checked.canonize_validated(&validated);
-        assert_eq!(raw.canonical_graph, checked.canonical_graph);
+        assert_eq!(raw.canonical_graph(), checked.canonical_graph());
     }
 }
 
@@ -507,7 +507,7 @@ fn refinement_paths_are_relabelling_invariant() {
                     manager.canonize_graph(graph);
                 }
                 (
-                    manager.canonical_graph.clone(),
+                    manager.canonical_graph().clone(),
                     manager.statistics().group_size1,
                     manager.statistics().group_size2,
                 )

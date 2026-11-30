@@ -77,7 +77,7 @@ fn compare(
     }
     let mut actual = vec![0; n * m];
     for v in 0..n {
-        for &w in manager.canonical_graph.neighbors(v) {
+        for &w in manager.canonical_graph().neighbors(v) {
             actual[v * m..(v + 1) * m].set_bit(w as usize);
         }
     }

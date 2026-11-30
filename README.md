@@ -301,8 +301,11 @@ non-overlapping gaps are accepted without modifying the input.
 
 The manager exposes `labeling()`, `orbits()`, `statistics()`,
 `with_automorphism_callback()`, `with_schreier()`, and
-`take_canonical_graph()`, like the dense manager. Canonical sparse output has
-compact, sorted neighbor lists and can be compared using `==`. For colored
+`take_canonical_graph()`, like the dense manager. The canonical graph is read
+with `canonical_graph()`, which writes it out on first request, so searches
+that need only the labeling, orbits or group skip that O(n + e) step.
+Canonical sparse output has compact, sorted neighbor lists and can be compared
+using `==`. For colored
 graphs, also compare `colors[labeling[i]]` in canonical order.
 
 **Dense and sparse canonical representatives can differ.** Use the same backend
