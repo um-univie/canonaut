@@ -175,12 +175,12 @@ struct WorkQueue<'a> {
     storage: &'a mut [usize],
     len: usize,
 }
+// Every queue holds distinct cells, cell starts or vertices, so at most n
+// entries: `len` never exceeds its storage's length.
 impl WorkQueue<'_> {
     fn clear(&mut self) {
         self.len = 0;
     }
-    // Every queue holds distinct cells, cell starts or vertices, so at most
-    // n entries: its storage's length.
     #[inline(always)]
     fn push(&mut self, value: usize) {
         put!(self.storage, self.len, value);
@@ -191,26 +191,32 @@ impl WorkQueue<'_> {
             None
         } else {
             self.len -= 1;
-            Some(self.storage[self.len])
+            Some(at!(self.storage, self.len))
         }
     }
     fn swap_remove(&mut self, index: usize) -> usize {
         assert!(index < self.len);
-        let value = self.storage[index];
+        let value = at!(self.storage, index);
         self.len -= 1;
-        self.storage[index] = self.storage[self.len];
+        put!(self.storage, index, at!(self.storage, self.len));
         value
     }
 }
 impl std::ops::Deref for WorkQueue<'_> {
     type Target = [usize];
+    #[inline(always)]
     fn deref(&self) -> &[usize] {
-        &self.storage[..self.len]
+        debug_assert!(self.len <= self.storage.len());
+        // SAFETY: len never exceeds the storage's length (see above).
+        unsafe { self.storage.get_unchecked(..self.len) }
     }
 }
 impl std::ops::DerefMut for WorkQueue<'_> {
+    #[inline(always)]
     fn deref_mut(&mut self) -> &mut [usize] {
-        &mut self.storage[..self.len]
+        debug_assert!(self.len <= self.storage.len());
+        // SAFETY: as in `deref`.
+        unsafe { self.storage.get_unchecked_mut(..self.len) }
     }
 }
 
@@ -264,6 +270,11 @@ struct SparseWorkspace<'a> {
 }
 impl<'a> SparseWorkspace<'a> {
     fn borrow(storage: &'a mut [usize], n: usize) -> Self {
+        // One check, which lets the splits below drop theirs.
+        assert!(
+            storage.len() >= HEADER + WORKSPACE_ARRAYS * n,
+            "sparse workspace"
+        );
         let (epoch, rest) = storage.split_first_mut().expect("sparse workspace");
         let (cell_base_slot, rest) = rest.split_first_mut().expect("sparse workspace");
         let (count_base, rest) = rest.split_first_mut().expect("sparse workspace");
@@ -429,7 +440,12 @@ fn is_automorphism(
         p.iter().copied().fold(0, u32::max) < n as u32 || n == 0,
         "permutation image out of range"
     );
-    let mut work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
+    let work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
+    // Marks equal to the epoch are current. It stays in a register here,
+    // as reset_marks would reload it for every row.
+    let marks = &mut *work.marks;
+    let mut epoch = *work.epoch;
+    let mut automorphism = true;
     for i in 0..n {
         let pi = at!(p, i) as usize;
         if pi == i && !digraph {
@@ -438,21 +454,24 @@ fn is_automorphism(
         let row_i = row(graph, i);
         let image = row(graph, pi);
         if row_i.len() != image.len() {
-            return false;
+            automorphism = false;
+            break;
         }
-        work.reset_marks();
-        let epoch = *work.epoch;
-        let marks = &mut *work.marks;
+        if epoch == usize::MAX {
+            marks.fill(0);
+            epoch = 0;
+        }
+        epoch += 1;
         for &v in row_i {
             put!(marks, at!(p, v as usize) as usize, epoch);
         }
-        for &w in image {
-            if at!(marks, w as usize) != epoch {
-                return false;
-            }
+        if image.iter().any(|&w| at!(marks, w as usize) != epoch) {
+            automorphism = false;
+            break;
         }
     }
-    true
+    *work.epoch = epoch;
+    automorphism
 }
 
 fn test_canonical_labeling(
@@ -707,7 +726,7 @@ fn split_by_counts<const DISTANCE_PASS: bool>(
         sort_by_counts(&mut lab[v3..j], |v| at!(counts, v), work.hits, work.buffer);
     }
     work.active.push(v2);
-    active.set_bit(v2);
+    add_to_set(active, v2);
     let (mut bigpos, mut bigsize) = if v2 - start >= v3 - v2 {
         (None, v2 - start)
     } else {
@@ -724,7 +743,7 @@ fn split_by_counts<const DISTANCE_PASS: bool>(
         }
         *cells += 1;
         let first = k + 1;
-        active.set_bit(first);
+        add_to_set(active, first);
         work.active.push(first);
         let w = weight!(at!(lab, first));
         if !distance_pass {
@@ -749,12 +768,12 @@ fn split_by_counts<const DISTANCE_PASS: bool>(
             }
         }
     }
-    if let Some(pos) = bigpos.filter(|_| !active.is_bit_set(start)) {
+    if let Some(pos) = bigpos.filter(|_| !in_set(active, start)) {
         if distance_pass {
             *code = mash(*code, pos as i64);
         }
-        active.unset_bit(work.active[pos]);
-        active.set_bit(start);
+        remove_from_set(active, work.active[pos]);
+        add_to_set(active, start);
         work.active[pos] = start;
     }
     j
@@ -815,16 +834,15 @@ fn patch_cells(lab: &[u32], ptn: &[u32], level: u32, work: &mut SparseWorkspace<
         // Bit k: position p + k holds another vertex or closes a cell
         // differently.
         let mut changed = 0u32;
-        let (lanes, flags, was) = (&lab[p..p + width], &ptn[p..p + width], &old[p..p + width]);
+        let differs =
+            |q: usize| u32::from(snapshot_entry(at!(lab, q), at!(ptn, q), level) != at!(old, q));
         if width == CHUNK {
             for k in 0..CHUNK {
-                let now = snapshot_entry(at!(lanes, k), at!(flags, k), level);
-                changed |= u32::from(now != at!(was, k)) << k;
+                changed |= differs(p + k) << k;
             }
         } else {
             for k in 0..width {
-                let now = snapshot_entry(at!(lanes, k), at!(flags, k), level);
-                changed |= u32::from(now != at!(was, k)) << k;
+                changed |= differs(p + k) << k;
             }
         }
         while changed != 0 {
@@ -937,8 +955,7 @@ fn index_cells(lab: &[u32], ptn: &[u32], level: u32, work: &mut SparseWorkspace<
     while i < n {
         let start = i;
         loop {
-            // Checked: singletons' labels have not been checked yet.
-            work.vertices[VSTRIDE * lab[i] as usize + POS] = i;
+            vset!(work.vertices, at!(lab, i) as usize, POS, i);
             let more = at!(ptn, i) > level;
             i += 1;
             if !more {
@@ -948,6 +965,31 @@ fn index_cells(lab: &[u32], ptn: &[u32], level: u32, work: &mut SparseWorkspace<
         set!(work.cell_data, start, END, i);
         set!(work.cell_data, start, VALID, work.cell_base);
     }
+}
+
+// The active set: a bitset (MSB first, as nauty's) of at least n bits,
+// which refine checks once, and every index below n.
+#[inline(always)]
+fn in_set(set: &[usize], i: usize) -> bool {
+    at!(set, i / usize::BITS as usize) & (1 << (usize::BITS - 1) >> (i % usize::BITS as usize)) != 0
+}
+#[inline(always)]
+fn add_to_set(set: &mut [usize], i: usize) {
+    let word = i / usize::BITS as usize;
+    put!(
+        set,
+        word,
+        at!(set, word) | (1 << (usize::BITS - 1) >> (i % usize::BITS as usize))
+    );
+}
+#[inline(always)]
+fn remove_from_set(set: &mut [usize], i: usize) {
+    let word = i / usize::BITS as usize;
+    put!(
+        set,
+        word,
+        at!(set, word) & !(1 << (usize::BITS - 1) >> (i % usize::BITS as usize))
+    );
 }
 
 // Pushes the cell that starts at `start` or `v2`, as nausparse does after a
@@ -960,12 +1002,12 @@ fn activate_smaller(
     v2: usize,
     v3: usize,
 ) {
-    let add = if v2 - start <= v3 - v2 && !active.is_bit_set(start) {
+    let add = if v2 - start <= v3 - v2 && !in_set(active, start) {
         start
     } else {
         v2
     };
-    active.set_bit(add);
+    add_to_set(active, add);
     queue.push(add);
 }
 
@@ -1059,7 +1101,7 @@ fn split_hit_cell(
     }
     *code = mash(*code, v3 as i64);
     work.active.push(v2);
-    active.set_bit(v2);
+    add_to_set(active, v2);
     let (mut bigpos, mut bigsize) = if v2 - start >= v3 - v2 {
         (None, v2 - start)
     } else {
@@ -1070,7 +1112,7 @@ fn split_hit_cell(
     while first < end {
         put!(ptn, first - 1, level);
         *cells += 1;
-        active.set_bit(first);
+        add_to_set(active, first);
         work.active.push(first);
         let w = count!(first);
         *code = mash(*code, (w - base) as i64);
@@ -1094,9 +1136,9 @@ fn split_hit_cell(
         set!(work.cell_data, first, VALID, work.cell_base);
         first = last;
     }
-    if let Some(pos) = bigpos.filter(|_| !active.is_bit_set(start)) {
-        active.unset_bit(work.active[pos]);
-        active.set_bit(start);
+    if let Some(pos) = bigpos.filter(|_| !in_set(active, start)) {
+        remove_from_set(active, work.active[pos]);
+        add_to_set(active, start);
         work.active[pos] = start;
     }
 }
@@ -1207,7 +1249,7 @@ fn next_open(ptn: &[u32], mut i: usize, level: u32) -> usize {
 // cell, recording the hit cells; a row holds each neighbour once. FILL holds
 // base + the first position of the cell's hit vertices, where base is a new
 // count base: a value below it means the cell's first hit.
-#[inline(never)]
+#[inline(always)]
 fn move_neighbours(
     graph: &[usize],
     lab: &mut [u32],
@@ -1309,7 +1351,7 @@ fn mostly_hit(hit: usize, size: usize) -> bool {
 // and then the next free slot as vertices move. Cells already split by a
 // scan this round left their fragments' FILL at dense(n), or made the
 // vertex a singleton.
-#[inline(never)]
+#[inline(always)]
 fn move_touched(lab: &mut [u32], work: &mut SparseWorkspace<'_>) {
     let n = lab.len();
     let cell_base = work.cell_base;
@@ -1378,6 +1420,10 @@ fn refine(
         "partition must end with a cell boundary"
     );
     assert!(
+        active.len() * usize::BITS as usize >= n,
+        "active set too short"
+    );
+    assert!(
         lab.iter().copied().fold(0, u32::max) < n as u32,
         "label out of range"
     );
@@ -1425,7 +1471,7 @@ fn refine(
         && *cells as usize <= n / 8
     {
         let splitter = work.active.pop().unwrap();
-        active.unset_bit(splitter);
+        remove_from_set(active, splitter);
         distances(
             graph,
             lab[splitter] as usize,
@@ -1460,7 +1506,7 @@ fn refine(
         } else {
             work.active.pop().unwrap()
         };
-        active.unset_bit(splitter);
+        remove_from_set(active, splitter);
         longcode = mash(longcode, splitter as i64);
         work.hit_cells.clear();
         if at!(ptn, splitter) <= level {
@@ -1472,7 +1518,7 @@ fn refine(
             sort_cells(&mut work.hit_cells);
             longcode = mash(longcode, work.hit_cells.len() as i64);
             for h in 0..work.hit_cells.len() {
-                let start = work.hit_cells[h];
+                let start = at!(work.hit_cells, h);
                 let end = get!(work.cell_data, start, END);
                 let v2 = get!(work.cell_data, start, FILL) - base;
                 longcode = mash(longcode, start as i64);
@@ -1511,7 +1557,7 @@ fn refine(
             let base = *work.count_base;
             let mut moved = false;
             for h in 0..work.hit_cells.len() {
-                let start = work.hit_cells[h];
+                let start = at!(work.hit_cells, h);
                 let fill = get!(work.cell_data, start, FILL);
                 let scan = if fill >= base {
                     let end = get!(work.cell_data, start, END);

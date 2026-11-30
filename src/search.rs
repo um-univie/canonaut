@@ -1221,11 +1221,12 @@ fn processnode<O: AutomorphismObserver>(
         node_outcome = 4;
     } else if number_of_cells == context.number_of_vertices {
         if context.first_path_match_level == level {
-            vertex_index = 0;
-            while vertex_index < context.number_of_vertices {
-                context.work_permutation[context.first_labeling[vertex_index as usize] as usize] =
-                    labeling[vertex_index as usize];
-                vertex_index += 1;
+            // The automorphism taking the first leaf to this one. Zipped,
+            // so only the image index is checked.
+            let n = context.number_of_vertices as usize;
+            let permutation = &mut context.work_permutation;
+            for (&first, &label) in context.first_labeling[..n].iter().zip(&labeling[..n]) {
+                permutation[first as usize] = label;
             }
             if context.gca_first_level >= context.first_nontrivial_level
                 || (context.dispatch.is_automorphism).expect("non-null function pointer")(

@@ -45,12 +45,14 @@ pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count
         }
     }
 
+    // Each entry points to a smaller vertex or to itself, and the entries
+    // below the current one already hold their roots, so one step reaches
+    // the root (as nauty's orbjoin).
     let mut orbit_count = 0u32;
     for vertex_index in 0..vertex_count as usize {
-        let mut root = unsafe { *orbits.get_unchecked(vertex_index) };
-        while unsafe { *orbits.get_unchecked(root as usize) } != root {
-            root = unsafe { *orbits.get_unchecked(root as usize) };
-        }
+        let parent = unsafe { *orbits.get_unchecked(vertex_index) };
+        debug_assert!(parent as usize <= vertex_index);
+        let root = unsafe { *orbits.get_unchecked(parent as usize) };
         unsafe { *orbits.get_unchecked_mut(vertex_index) = root };
         if root == vertex_index as u32 {
             orbit_count += 1;
