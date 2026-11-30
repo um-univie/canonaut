@@ -42,17 +42,17 @@ pub(crate) fn popcount_often_zero(word: usize) -> u32 {
 pub fn and_popcount(left: &[usize], right: &[usize], word_count: usize) -> u32 {
     match word_count {
         1 => popcount_often_zero(left[0] & right[0]),
-        2 => (left[0] & right[0]).count_ones() + (left[1] & right[1]).count_ones(),
+        2 => popcount_often_zero(left[0] & right[0]) + popcount_often_zero(left[1] & right[1]),
         3 => {
-            (left[0] & right[0]).count_ones()
-                + (left[1] & right[1]).count_ones()
-                + (left[2] & right[2]).count_ones()
+            popcount_often_zero(left[0] & right[0])
+                + popcount_often_zero(left[1] & right[1])
+                + popcount_often_zero(left[2] & right[2])
         }
         4 => {
-            (left[0] & right[0]).count_ones()
-                + (left[1] & right[1]).count_ones()
-                + (left[2] & right[2]).count_ones()
-                + (left[3] & right[3]).count_ones()
+            popcount_often_zero(left[0] & right[0])
+                + popcount_often_zero(left[1] & right[1])
+                + popcount_often_zero(left[2] & right[2])
+                + popcount_often_zero(left[3] & right[3])
         }
         _ => {
             // Without a hardware popcount, `count_ones` costs a dozen
