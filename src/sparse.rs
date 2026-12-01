@@ -151,9 +151,10 @@ macro_rules! set {
     };
 }
 
-// Header words: the mark epoch, the cell and count stamp bases, and the
-// cell base and level of the partition the last refinement produced.
-const HEADER: usize = 5;
+// Header words: the mark epoch, the cell and count stamp bases, the cell
+// base and level of the partition the last refinement produced, and the
+// cell base its snapshot was taken under.
+const HEADER: usize = 6;
 
 pub(crate) fn prepare_workspace(context: &mut GraphContext, n: usize) {
     let len = n
@@ -267,6 +268,9 @@ struct SparseWorkspace<'a> {
     // non-singleton cell's END describe that partition.
     refined_base: &'a mut usize,
     refined_level: &'a mut usize,
+    // The refined_base that `snapshot` was taken under, or 0: refinement
+    // skips the snapshot when no later call would patch from it.
+    snapshot_base: &'a mut usize,
 }
 impl<'a> SparseWorkspace<'a> {
     fn borrow(storage: &'a mut [usize], n: usize) -> Self {
@@ -280,6 +284,7 @@ impl<'a> SparseWorkspace<'a> {
         let (count_base, rest) = rest.split_first_mut().expect("sparse workspace");
         let (refined_base, rest) = rest.split_first_mut().expect("sparse workspace");
         let (refined_level, rest) = rest.split_first_mut().expect("sparse workspace");
+        let (snapshot_base, rest) = rest.split_first_mut().expect("sparse workspace");
         let (vertices, rest) = rest.split_at_mut(VSTRIDE * n);
         let (counts, rest) = rest.split_at_mut(n);
         let (cell_data, rest) = rest.split_at_mut(STRIDE * n);
@@ -308,6 +313,7 @@ impl<'a> SparseWorkspace<'a> {
             count_base,
             refined_base,
             refined_level,
+            snapshot_base,
         }
     }
     fn n(&self) -> usize {
@@ -322,6 +328,8 @@ impl<'a> SparseWorkspace<'a> {
                 self.cell_data[STRIDE * v + VALID] = 0;
             }
             *self.cell_base_slot = 0;
+            *self.refined_base = 0;
+            *self.snapshot_base = 0;
         }
         *self.cell_base_slot += step;
         self.cell_base = *self.cell_base_slot;
@@ -807,6 +815,16 @@ fn ensure_positions(
 // closes its cell. Labels are below n <= 2^31.
 const CLOSES: u32 = 1 << 31;
 const PATCH_FACTOR: usize = 4;
+const PATCH_SPREAD: usize = 4;
+
+// Whether patching the cell index (which compares all n positions) beats
+// rebuilding it (which skips runs of singletons) for a partition of `cells`
+// cells: only while a good share of the vertices are in non-singleton
+// cells, of which there are at least n - cells.
+#[inline(always)]
+fn worth_patching(n: usize, cells: usize) -> bool {
+    PATCH_SPREAD * n.saturating_sub(cells) >= n
+}
 #[inline(always)]
 fn snapshot_entry(vertex: u32, ptn: u32, level: u32) -> u32 {
     vertex | (u32::from(ptn <= level) << 31)
@@ -1433,7 +1451,9 @@ fn refine(
     // Most calls refine a cell of the partition the last call produced,
     // just individualized: then that index is patched instead.
     let patched = *work.refined_base == work.cell_base
+        && *work.snapshot_base == work.cell_base
         && work.cell_base != 0
+        && worth_patching(n, *cells as usize)
         && level as usize > *work.refined_level
         && PATCH_FACTOR * get!(work.cell_data, work.active[0], END).saturating_sub(work.active[0])
             < n
@@ -1597,9 +1617,16 @@ fn refine(
     }
     *work.refined_base = work.cell_base;
     *work.refined_level = level as usize;
-    let snapshot = as_u32_mut(work.snapshot);
-    for ((entry, &v), &p) in snapshot.iter_mut().zip(&*lab).zip(&*ptn) {
-        *entry = snapshot_entry(v, p, level);
+    // The next call would patch from this snapshot only if worth_patching
+    // holds for its partition, this one with a cell individualized.
+    if worth_patching(n, *cells as usize + 1) {
+        *work.snapshot_base = work.cell_base;
+        let snapshot = as_u32_mut(work.snapshot);
+        for ((entry, &v), &p) in snapshot.iter_mut().zip(&*lab).zip(&*ptn) {
+            *entry = snapshot_entry(v, p, level);
+        }
+    } else {
+        *work.snapshot_base = 0;
     }
     *code = cleanup(mash(longcode, *cells as i64)) as u32;
 }
