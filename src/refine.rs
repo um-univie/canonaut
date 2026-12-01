@@ -1,6 +1,6 @@
 use crate::bit_ops::{W, WMASK, WSHIFT};
 use crate::search::canonicalize;
-use crate::simd_ops::{and_popcount, or_reduce_masked, popcount_often_zero};
+use crate::simd_ops::{SOFTWARE_POPCOUNT, and_popcount, or_reduce_masked, popcount_often_zero};
 use crate::structs::BitSetOpsMSB0;
 use crate::structs::manager::*;
 use crate::support::permute_set;
@@ -361,7 +361,92 @@ pub fn updatecan(
     }
 }
 
+/// Dense refinement.
+///
+/// Builds for baseline x86-64 (plain `cargo build`, Python wheels) cannot
+/// assume POPCNT, so `count_ones` is a bit trick there.  Every x86-64 CPU
+/// since about 2008 has the instruction, so such builds check for it at run
+/// time (the result is cached by std) and use a copy compiled with it.
 pub fn refine(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if SOFTWARE_POPCOUNT && std::arch::is_x86_feature_detected!("popcnt") {
+        // SAFETY: the CPU supports POPCNT, checked just above.
+        return unsafe {
+            refine_popcnt(
+                graph,
+                labeling,
+                partition,
+                level,
+                number_of_cells,
+                neighbor_counts,
+                active_cells,
+                hash_code,
+                words_per_vertex,
+                number_of_vertices,
+                context,
+            )
+        };
+    }
+    refine_with::<SOFTWARE_POPCOUNT>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+/// [`refine`] compiled with POPCNT, for baseline x86 builds on CPUs that have it.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "popcnt")]
+unsafe fn refine_popcnt(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    refine_with::<false>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+#[inline(always)]
+fn refine_with<const SOFTWARE: bool>(
     graph: &[usize],
     labeling: &mut [u32],
     partition: &mut [u32],
@@ -529,7 +614,8 @@ pub fn refine(
                         * word_count;
                     neighbor_row =
                         unsafe { graph.get_unchecked(row_start..row_start + word_count) };
-                    popcount_value = and_popcount(&context.work_bitset, neighbor_row, word_count);
+                    popcount_value =
+                        and_popcount::<SOFTWARE>(&context.work_bitset, neighbor_row, word_count);
                     max_count = popcount_value;
                     min_count = popcount_value;
                     // SAFETY: scan_cursor < vertex_count.
@@ -548,8 +634,11 @@ pub fn refine(
                             * word_count;
                         neighbor_row =
                             unsafe { graph.get_unchecked(row_start..row_start + word_count) };
-                        popcount_value =
-                            and_popcount(&context.work_bitset, neighbor_row, word_count);
+                        popcount_value = and_popcount::<SOFTWARE>(
+                            &context.work_bitset,
+                            neighbor_row,
+                            word_count,
+                        );
                         while min_count > popcount_value {
                             min_count -= 1;
                             context.bucket[min_count as usize] = 0;
@@ -641,7 +730,87 @@ pub fn refine(
     *hash_code = cleanup(hash_accumulator) as u32;
 }
 
+/// Dense refinement for one-word graphs; dispatches like [`refine`].
 pub fn refine1(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if SOFTWARE_POPCOUNT && std::arch::is_x86_feature_detected!("popcnt") {
+        // SAFETY: the CPU supports POPCNT, checked just above.
+        return unsafe {
+            refine1_popcnt(
+                graph,
+                labeling,
+                partition,
+                level,
+                number_of_cells,
+                neighbor_counts,
+                active_cells,
+                hash_code,
+                words_per_vertex,
+                number_of_vertices,
+                context,
+            )
+        };
+    }
+    refine1_with::<SOFTWARE_POPCOUNT>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+/// [`refine1`] compiled with POPCNT, for baseline x86 builds on CPUs that have it.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "popcnt")]
+unsafe fn refine1_popcnt(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    refine1_with::<false>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+#[inline(always)]
+fn refine1_with<const SOFTWARE: bool>(
     graph: &[usize],
     labeling: &mut [u32],
     partition: &mut [u32],
@@ -840,7 +1009,7 @@ pub fn refine1(
                                 *labeling.get_unchecked(scan_cursor as usize) as usize
                             )
                         };
-                    popcount_value = popcount_often_zero(intersection_word);
+                    popcount_value = popcount_often_zero::<SOFTWARE>(intersection_word);
                     max_count = popcount_value as i32;
                     min_count = max_count;
                     // SAFETY: scan_cursor < vertex_count.
@@ -861,7 +1030,7 @@ pub fn refine1(
                                     *labeling.get_unchecked(scan_cursor as usize) as usize
                                 )
                             };
-                        popcount_value = popcount_often_zero(intersection_word);
+                        popcount_value = popcount_often_zero::<SOFTWARE>(intersection_word);
                         while min_count > popcount_value as i32 {
                             min_count -= 1;
                             // SAFETY: min_count in 0..=vertex_count.

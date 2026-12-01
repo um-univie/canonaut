@@ -8,8 +8,9 @@
 
 /// Whether `count_ones` compiles to a bit trick rather than one instruction:
 /// x86 without POPCNT (the x86-64 baseline that plain builds and Python wheels
-/// target) and RISC-V without Zbb.
-const SOFTWARE_POPCOUNT: bool = cfg!(any(
+/// target) and RISC-V without Zbb.  Code that enables POPCNT at run time
+/// (see `refine::refine`) passes `false` for its own copy instead.
+pub(crate) const SOFTWARE_POPCOUNT: bool = cfg!(any(
     all(
         any(target_arch = "x86", target_arch = "x86_64"),
         not(target_feature = "popcnt")
@@ -25,10 +26,10 @@ const SOFTWARE_POPCOUNT: bool = cfg!(any(
 /// Without a hardware popcount (baseline x86-64, RISC-V without Zbb),
 /// `count_ones` is a dozen-instruction bit trick, so an empty word is worth
 /// testing first, as nauty's `refine1` does.  With hardware popcount the
-/// test would only add a branch.
+/// test would only add a branch.  `SOFTWARE` says which case applies.
 #[inline(always)]
-pub(crate) fn popcount_often_zero(word: usize) -> u32 {
-    if SOFTWARE_POPCOUNT && word == 0 {
+pub(crate) fn popcount_often_zero<const SOFTWARE: bool>(word: usize) -> u32 {
+    if SOFTWARE && word == 0 {
         return 0;
     }
     word.count_ones()
@@ -38,21 +39,30 @@ pub(crate) fn popcount_often_zero(word: usize) -> u32 {
 ///
 /// Fast paths for word_count ≤ 4 are inlined.  For word_count > 4 the plain loop lets LLVM
 /// emit vcntq_u8 + horizontal reduction on aarch64 (same as C nauty's compiler).
+/// `SOFTWARE` is whether popcount is done in software, as for
+/// [`popcount_often_zero`].
 #[inline(always)]
-pub fn and_popcount(left: &[usize], right: &[usize], word_count: usize) -> u32 {
+pub fn and_popcount<const SOFTWARE: bool>(
+    left: &[usize],
+    right: &[usize],
+    word_count: usize,
+) -> u32 {
     match word_count {
-        1 => popcount_often_zero(left[0] & right[0]),
-        2 => popcount_often_zero(left[0] & right[0]) + popcount_often_zero(left[1] & right[1]),
+        1 => popcount_often_zero::<SOFTWARE>(left[0] & right[0]),
+        2 => {
+            popcount_often_zero::<SOFTWARE>(left[0] & right[0])
+                + popcount_often_zero::<SOFTWARE>(left[1] & right[1])
+        }
         3 => {
-            popcount_often_zero(left[0] & right[0])
-                + popcount_often_zero(left[1] & right[1])
-                + popcount_often_zero(left[2] & right[2])
+            popcount_often_zero::<SOFTWARE>(left[0] & right[0])
+                + popcount_often_zero::<SOFTWARE>(left[1] & right[1])
+                + popcount_often_zero::<SOFTWARE>(left[2] & right[2])
         }
         4 => {
-            popcount_often_zero(left[0] & right[0])
-                + popcount_often_zero(left[1] & right[1])
-                + popcount_often_zero(left[2] & right[2])
-                + popcount_often_zero(left[3] & right[3])
+            popcount_often_zero::<SOFTWARE>(left[0] & right[0])
+                + popcount_often_zero::<SOFTWARE>(left[1] & right[1])
+                + popcount_often_zero::<SOFTWARE>(left[2] & right[2])
+                + popcount_often_zero::<SOFTWARE>(left[3] & right[3])
         }
         _ => {
             // Without a hardware popcount, `count_ones` costs a dozen
@@ -60,7 +70,7 @@ pub fn and_popcount(left: &[usize], right: &[usize], word_count: usize) -> u32 {
             // small cells, so many intersections are empty: test that first,
             // as nauty's `setinter` skips empty words, but over the whole row
             // so the counting loop below stays branch-free and vectorized.
-            if SOFTWARE_POPCOUNT
+            if SOFTWARE
                 && left[..word_count]
                     .iter()
                     .zip(&right[..word_count])
