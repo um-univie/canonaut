@@ -444,10 +444,7 @@ fn is_automorphism(
     let p = &p[..n];
     // One vectorised check covers every image used below; neighbours are
     // below n by the packed-graph invariant.
-    assert!(
-        p.iter().copied().fold(0, u32::max) < n as u32 || n == 0,
-        "permutation image out of range"
-    );
+    assert!(all_below(p, n), "permutation image out of range");
     let work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
     // Marks equal to the epoch are current. It stays in a register here,
     // as reset_marks would reload it for every row.
@@ -1234,6 +1231,18 @@ fn insertion_sort_by(lab: &mut [u32], key: impl Fn(usize) -> usize) {
     }
 }
 
+/// Whether every one of `values` is below `bound`, as an OR of
+/// comparisons: that vectorizes on every SIMD baseline, where an unsigned
+/// maximum needs SSE4.1 on x86 and is emulated on plain x86-64.
+#[inline(always)]
+fn all_below(values: &[u32], bound: usize) -> bool {
+    let bound = u32::try_from(bound).unwrap_or(u32::MAX);
+    values
+        .iter()
+        .fold(0u32, |any, &value| any | u32::from(value >= bound))
+        == 0
+}
+
 /// The first position from `i` whose cell continues past it (ptn > level),
 /// or n. Scans 16 entries at a time, so long singleton runs stay cheap.
 #[inline]
@@ -1441,10 +1450,7 @@ fn refine(
         active.len() * usize::BITS as usize >= n,
         "active set too short"
     );
-    assert!(
-        lab.iter().copied().fold(0, u32::max) < n as u32,
-        "label out of range"
-    );
+    assert!(n > 0 && all_below(lab, n), "label out of range");
     // Only non-singleton cells are recorded: their vertices' cells and
     // positions (only they ever move) and their ends. Stale entries read as
     // singletons, so the many singletons deep in the search cost one scan.
@@ -1661,10 +1667,7 @@ fn target_cell(
         ptn[n - 1] as i32 <= level,
         "partition must end with a cell boundary"
     );
-    assert!(
-        lab.iter().copied().fold(0, u32::max) < n as u32,
-        "label out of range"
-    );
+    assert!(n > 0 && all_below(lab, n), "label out of range");
     let level = level as u32;
     let mut work = SparseWorkspace::borrow(&mut context.dense_workspace, n);
     work.active.clear(); // non-singleton cell starts
