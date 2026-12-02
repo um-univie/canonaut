@@ -22,14 +22,14 @@ canonaut is a safe Rust implementation of McKay's
   forms are equal;
 - the automorphism group: generators, orbits and the group size.
 
-It also generates nonisomorphic graphs (a port of nauty's `geng`), reads and
+It also enumerates nonisomorphic graphs (a port of nauty's `geng`), reads and
 writes graph6, and computes full permutation groups.
 
 ## Installation
 
 ```sh
 cargo add canonaut          # Rust library
-cargo install canonaut      # the geng command-line tool
+cargo install canonaut      # the canonaut-enum command-line tool
 pip install canonaut        # Python bindings
 ```
 
@@ -241,13 +241,14 @@ so use the same backend and options for both sides of a comparison or for
 stored keys. Traces, weighted graphs and sparse6 are not supported, and the
 Python bindings use the dense backend.
 
-## Generating graphs (`geng`)
+## Enumerating graphs
 
-`geng` produces one graph from each isomorphism class of simple undirected
-graphs and streams them to a closure, without keeping them in memory.
+`GraphEnumerator` produces one graph from each isomorphism class of simple
+undirected graphs and streams them to a closure, without keeping them in
+memory. It is a port of nauty's `geng` and returns the same set of graphs.
 
 ```rust
-use canonaut::enumerate::{GraphEnumerator, EnumerateOptions};
+use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
 use std::ops::ControlFlow;
 
 let mut options = EnumerateOptions::new(6);
@@ -271,18 +272,18 @@ number of graphs per edge count, and a generator can run again after it
 finishes or is stopped. Bounds that no graph meets give zero graphs; a lower
 bound above its upper bound is an error.
 
-The command-line tool follows C geng:
+The command-line tool `canonaut-enum` takes C geng's options:
 
 ```sh
-geng -c 8 > connected8.g6          # connected graphs on 8 vertices
-geng -qu -d3 -D3 10                # count cubic graphs on 10 vertices
-geng -l 7 8:12 > canonical7.g6     # 8 to 12 edges, canonically labeled
+canonaut-enum -c 8 > connected8.g6        # connected graphs on 8 vertices
+canonaut-enum -qu -d3 -D3 10              # count cubic graphs on 10 vertices
+canonaut-enum -l 7 8:12 > canonical7.g6   # 8 to 12 edges, canonically labeled
 ```
 
-It supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`,
-`-h` and `res/mod` (see `canonaut-enum --help`) and writes graph6, one graph per line.
-`-u` only counts and `-q` drops the summary on stderr. An edge argument `E`
-means exactly `E` edges and `MIN:MAX` is inclusive; `MIN:0` with `MIN > 0`
+It supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, `-h`
+and `res/mod` (see `canonaut-enum --help`) and writes graph6, one graph per
+line. `-u` only counts and `-q` drops the summary on stderr. An edge argument
+`E` means exactly `E` edges and `MIN:MAX` is inclusive; `MIN:0` with `MIN > 0`
 means no upper bound, as in C geng.
 
 Orders 1 to 64 are supported on 64-bit targets and 1 to 32 on 32-bit
@@ -327,7 +328,7 @@ comparisons with C geng.
 ## graph6 files
 
 `graph6::Graph6Reader` reads `DenseGraph`s one at a time from any `BufRead`,
-so large `geng` outputs need not fit in memory. An invalid record gives an
+so large enumeration outputs need not fit in memory. An invalid record gives an
 error with its line number, and reading continues with the next one.
 `graph6::write_graph6` writes a single record.
 
@@ -409,7 +410,7 @@ families that defeat refinement and so exercise the search itself:
 | `CanonicalKey` | `canonaut::structs` | Hashable key: canonical adjacency and colors |
 | `Statistics` | `canonaut::structs` | Group size, orbit count and search statistics |
 | `PermutationGroup` | `canonaut::group` | Exact order, membership and elements from generators |
-| `GraphEnumerator`, `EnumerateOptions` | `canonaut::geng` | Generation of nonisomorphic graphs |
+| `GraphEnumerator`, `EnumerateOptions` | `canonaut::enumerate` | Enumeration of nonisomorphic graphs |
 | `Graph6Reader` | `canonaut::graph6` | graph6 reader with line numbers in errors |
 | `add_one_edge`, `add_one_arc` | `canonaut::structs` | Add an edge or arc to a raw adjacency matrix |
 | `words_needed` | `canonaut::utilities` | Words per row: `⌈n / usize::BITS⌉` |
@@ -420,10 +421,10 @@ Everything else, such as the search and refinement kernels, is internal.
 
 `bindings/python` is the `canonaut` package on PyPI, built with
 [pyo3](https://pyo3.rs) and [maturin](https://www.maturin.rs). It provides
-`canonize()`, `are_isomorphic()`, `geng` and graph6 functions, accepts any
-hashable node labels and works with `networkx` graphs. It is a separate
-workspace member, so a plain `cargo build` or `cargo test` at the root does
-not build it:
+`canonize()`, `are_isomorphic()`, `enumerate_graphs()` and graph6 functions,
+accepts any hashable node labels and works with `networkx` graphs. It is a
+separate workspace member, so a plain `cargo build` or `cargo test` at the
+root does not build it:
 
 ```sh
 cd bindings/python
@@ -445,7 +446,7 @@ It also checks relabeling invariance, generators, input validation, large
 sparse graphs, allocation reuse and a regression case taken from C nauty.
 
 The 28 ignored library tests use the full corpora. They are not committed
-(about 125 MB) but regenerate deterministically: the `.g6` files are `geng`
+(about 125 MB) but regenerate deterministically: the `.g6` files are C `geng`
 and `networkx` output, the `.ref` files come from pynauty.
 
 ```sh
@@ -469,13 +470,13 @@ direct comparisons with C:
   digraphs with loops on four vertices, colored graphs, symmetric families,
   the smoke corpus and reuse across word boundaries. It needs `nausparse.h`
   next to the other nauty headers.
-- With `GENG_REFERENCE` set to C geng 2.8.9, `--test enumerate_c_reference --test
-  geng_exhaustive_c` compare complete output sets. The exhaustive suite runs
-  every connectivity flag, degree interval and edge interval through order 7
-  (over 20,000 requests), every degree interval at order 8, minimal table
-  budgets and early stops, and checks each request's isomorphism classes,
-  edge counts and per-graph constraints. `-- --include-ignored` adds orders 9
-  and 10 and larger regular, tree, matching and dense families.
+- With `GENG_REFERENCE` set to C geng 2.8.9, the `enumerate_c_reference` and
+  `enumerate_exhaustive_c` tests compare complete output sets. The exhaustive
+  suite runs every connectivity flag, degree interval and edge interval
+  through order 7 (over 20,000 requests), every degree interval at order 8,
+  minimal table budgets and early stops, and checks each request's isomorphism
+  classes, edge counts and per-graph constraints. `-- --include-ignored` adds
+  orders 9 and 10 and larger regular, tree, matching and dense families.
 
 CI also runs clippy and a Miri subset:
 

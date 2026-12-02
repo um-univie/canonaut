@@ -1,4 +1,5 @@
-//! A subset of nauty geng's command-line interface; see --help.
+//! Enumerates nonisomorphic graphs with a subset of nauty geng's
+//! command-line options; see --help.
 use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
 use std::{
     io::{self, Write},
@@ -23,8 +24,8 @@ Generate one representative of each simple undirected graph isomorphism class.
   --table-memory-mib=N  subset-table budget (default 256 MiB)
 An edge argument E means exactly E edges; MIN:MAX is inclusive. MIN: and
 MIN:0 (when MIN > 0) have no upper bound. res/mod generates part res of mod
-disjoint parts whose union is the whole output (parts differ from C geng's). Output defaults to stdout;
-use '-' as the file for stdout.
+disjoint parts whose union is the whole output (parts differ from C geng's).
+Output defaults to stdout; use '-' as the file for stdout.
 Orders: 1 through the machine word size. Large subset tables are rejected
 before allocation. Sparse6 and other restricted classes are unsupported.
 ";

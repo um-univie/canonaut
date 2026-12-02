@@ -4,8 +4,8 @@ canonaut — ergonomic Python bindings for canonaut (a safe Rust port of nauty).
 High-level API (this module): works with arbitrary hashable node labels
 (ints, strings, tuples, ...), dict-based vertex colors, and duck-types
 networkx-like graph objects. See `canonize()`, `are_isomorphic()` and
-`automorphism_group_order()`. `geng()` generates nonisomorphic graphs, and
-`from_graph6()`/`to_graph6()` read and write graph6.
+`automorphism_group_order()`. `enumerate_graphs()` generates nonisomorphic
+graphs, and `from_graph6()`/`to_graph6()` read and write graph6.
 
 Low-level API (`canonaut.raw`): the compiled extension's raw functions,
 operating on 0..n-1 integer vertex indices only. Use these if you already
@@ -351,7 +351,7 @@ def enumerate_graphs(
 ):
     """
     Iterate over one graph from each isomorphism class on ``n`` vertices
-    (nauty's ``geng``). All bounds are inclusive.
+    (as nauty's ``geng`` does). All bounds are inclusive.
 
     Each graph is a list of edges ``(u, v)`` with ``0 <= u < v < n``, or graph6
     bytes without a newline if ``graph6=True``. Generation runs ahead on a
@@ -415,7 +415,8 @@ def count_graphs(
     modulus=1,
 ):
     """
-    Count `geng`'s graphs without creating them in Python.
+    Count the graphs `enumerate_graphs` would produce, without creating them
+    in Python.
 
     Returns
     -------

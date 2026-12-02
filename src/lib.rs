@@ -26,7 +26,7 @@
 //! | Module | Purpose |
 //! |--------|---------|
 //! | [`structs`] | Graphs and managers: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::ValidatedGraph`], [`structs::ValidatedSparseGraph`], [`structs::Statistics`] |
-//! | [`geng`] | Streaming generation of nonisomorphic simple undirected graphs |
+//! | [`enumerate`] | Streaming enumeration of nonisomorphic simple undirected graphs (a port of nauty's `geng`) |
 //! | [`group`] | Permutation groups from generators: order, membership, element enumeration |
 //! | [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
 //! | [`generators`] | Deterministic test graphs: cycles, paths, random, CFI, Hadamard, Paley |

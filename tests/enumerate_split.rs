@@ -1,4 +1,4 @@
-//! res/mod splitting partitions geng's output.
+//! res/mod splitting partitions the enumeration's output.
 
 use canonaut::enumerate::{
     EnumerateError, EnumerateOptions, EnumeratePrune, EnumeratedGraph, GraphEnumerator,

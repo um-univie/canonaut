@@ -381,7 +381,7 @@ fn to_graph6<'py>(
 }
 
 // ---------------------------------------------------------------------------
-// geng
+// Graph enumeration
 // ---------------------------------------------------------------------------
 
 enum Item {
@@ -490,7 +490,7 @@ fn enumerate_options(
 }
 
 /// One representative of each isomorphism class of simple undirected graphs
-/// on `n` vertices (nauty's geng). Bounds are inclusive.
+/// on `n` vertices (as nauty's geng does). Bounds are inclusive.
 ///
 /// Yields each graph as a list of edges ``(u, v)`` with ``u < v``, or as
 /// graph6 bytes without a newline when ``graph6=True``. Generation runs ahead
@@ -554,7 +554,7 @@ fn enumerate_graphs(
                     .map(|message| message.to_string())
                     .or_else(|| panic.downcast_ref::<String>().cloned())
                     .unwrap_or_default();
-                format!("geng generation panicked: {detail}")
+                format!("graph enumeration panicked: {detail}")
             }
         };
         let _ = sender.send(Item::Failed(failure));
@@ -565,7 +565,7 @@ fn enumerate_graphs(
     })
 }
 
-/// Count geng's graphs without building them in Python.
+/// Count the enumerated graphs without building them in Python.
 ///
 /// Returns
 /// -------

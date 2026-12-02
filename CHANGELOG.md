@@ -8,15 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-#### Graph generation (`geng`)
+#### Graph enumeration
 
-- Native `geng` library and CLI: streaming nonisomorphic simple graphs,
-  inclusive edge/degree bounds, connectedness, count-only mode, graph6 output,
-  and optional canonical labels. Subset-table allocations have a configurable
-  budget; orders are limited to one machine word. Sparse6 is not yet
-  supported. Trees and the restricted classes build their subset lists per
-  node and charge the budget as the lists grow, so they can fail with
-  `TableMemoryLimit` during generation rather than when constructed.
+- `enumerate::GraphEnumerator` and the `canonaut-enum` CLI, a port of nauty's
+  `geng`: streaming nonisomorphic simple graphs, inclusive edge/degree bounds,
+  connectedness, count-only mode, graph6 output, and optional canonical
+  labels. Subset-table allocations have a configurable budget; orders are
+  limited to one machine word. Sparse6 is not yet supported. Trees and the
+  restricted classes build their subset lists per node and charge the budget
+  as the lists grow, so they can fail with `TableMemoryLimit` during
+  generation rather than when constructed.
 - Dense requests are generated through complements: when the degree bounds
   are symmetric under d -> n - 1 - d (including no degree bounds), classes
   with more than half of the possible edges are emitted as complements of
@@ -24,23 +25,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   complements of graphs whose complement is connected. Tree requests use a
   dedicated acyclic-extension path. Timings against C geng are in
   `docs/performance.md`.
-- Built-in restricted classes: `EnumerateOptions::triangle_free`, `square_free`
-  and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked against
-  brute-force filtering through order 8, OEIS counts through order 10 and C
-  geng output sets through order 9. Each node lists only the neighbour sets
-  that keep the graph in the class, so the classes perform the same as C
-  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 1.04–1.10
-  times as fast).
-- `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's `res/mod`
-  argument and Python's `res=`/`modulus=`. Parts are disjoint and cover the
-  output, so they can run in parallel; they are not the same parts as C
-  geng's. At order 11 and modulus 8 the largest part is about 1.3 times the
-  smallest.
-- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait: C geng's `PREPRUNE` and
-  `PRUNE` hooks, called on the same graphs in the same order, so hooks may
-  keep per-order state derived from the parent's call (as surge does).
-  Requests otherwise served partly through complements are generated directly
-  when pruned. Checked against C geng's `-t`, `-f`, `-tf` and `-b` output sets.
+- Built-in restricted classes: `EnumerateOptions::triangle_free`,
+  `square_free` and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked
+  against brute-force filtering through order 8, OEIS counts through order 10
+  and C geng output sets through order 9. Each node lists only the neighbour
+  sets that keep the graph in the class, so the classes perform the same as C
+  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 1.04–1.10 times as
+  fast).
+- `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's
+  `res/mod` argument and Python's `res=`/`modulus=`. Parts are disjoint and
+  cover the output, so they can run in parallel; they are not the same parts
+  as C geng's. At order 11 and modulus 8 the largest part is about 1.3 times
+  the smallest.
+- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait: C geng's
+  `PREPRUNE` and `PRUNE` hooks, called on the same graphs in the same order,
+  so hooks may keep per-order state derived from the parent's call (as surge
+  does). Requests otherwise served partly through complements are generated
+  directly when pruned. Checked against C geng's `-t`, `-f`, `-tf` and `-b`
+  output sets.
 - Exhaustive differential suite against C geng 2.8.9: every connectivity
   flag, degree interval and edge interval through order 7, all degree
   intervals at order 8, table-budget fallbacks and early-stop prefixes, plus
@@ -120,8 +122,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### Python
 
-- `canonaut.enumerate_graphs` (a streaming iterator generating on a background thread
-  without the GIL), `count_graphs`, exact `automorphism_group_order`,
+- `canonaut.enumerate_graphs` (a streaming iterator generating on a background
+  thread without the GIL), `count_graphs`, exact `automorphism_group_order`,
   `from_graph6` and `to_graph6`, plus type stubs (`py.typed`).
 
 ### Changed
@@ -148,9 +150,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   which now holds only the paper's reproduction scripts and data and is no
   longer part of the published crate.
 - The measurement binaries `memcheck` and `profile` require the new
-  `dev-tools` feature, so `cargo install canonaut` installs only `canonaut-enum`.
-- CI checks formatting, the wasm32 build, and the dense, sparse and geng
-  suites against a pinned C nauty 2.8.9.
+  `dev-tools` feature, so `cargo install canonaut` installs only
+  `canonaut-enum`.
+- CI checks formatting, the wasm32 build, and the dense, sparse and
+  enumeration suites against a pinned C nauty 2.8.9.
 
 ### Deprecated
 
@@ -165,8 +168,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after any `DenseGraph` call on an undirected graph, which overwrote the
   builder's setting. It could then report non-automorphisms of a digraph.
   Each entry point now sets the mode itself.
-- `CanonautManager`, `SparseCanonautManager` and `GraphEnumerator` are now `Send` and
-  `Sync`. An unused raw-pointer option field inherited from nauty's
+- `CanonautManager`, `SparseCanonautManager` and `GraphEnumerator` are `Send`
+  and `Sync`. An unused raw-pointer option field inherited from nauty's
   `extra_options` prevented moving them to another thread.
 - The exported `fprintf!` and `fflush!` macros referred to a module that does
   not exist and failed to expand.

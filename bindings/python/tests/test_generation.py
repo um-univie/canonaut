@@ -1,4 +1,4 @@
-"""Tests for geng, graph6 I/O and exact automorphism group orders."""
+"""Tests for graph enumeration, graph6 I/O and exact automorphism group orders."""
 
 import doctest
 import itertools

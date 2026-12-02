@@ -41,7 +41,7 @@ fn is_bipartite(g: &[usize]) -> bool {
     true
 }
 
-/// Canonical forms under the dense manager, independent of geng's labelling.
+/// Canonical forms under the dense manager, independent of the enumeration's labelling.
 fn classes(
     options: &EnumerateOptions,
     keep: impl Fn(&[usize]) -> bool,

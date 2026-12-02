@@ -1,4 +1,4 @@
-//! Streaming generation of nonisomorphic simple undirected graphs.
+//! Streaming enumeration of nonisomorphic simple undirected graphs.
 //!
 //! Ports the canonical augmentation and subset-orbit machinery of nauty 2.8.9
 //! `geng` (Brendan McKay). Graphs are built by adjoining a vertex of maximum
@@ -20,10 +20,10 @@
 //! can grow exponentially; construction checks a configurable memory budget
 //! before allocating them. Output order is not an API guarantee.
 //! Triangle-free, 4-cycle-free and bipartite graphs (C geng's `-t`, `-f`,
-//! `-b`) are built in; [`GraphEnumerator::generate_pruned`] provides C geng's `PRUNE` and
-//! `PREPRUNE` hooks for other hereditary restrictions.
-//! [`EnumerateOptions::res`] and [`EnumerateOptions::modulus`] split a request into
-//! disjoint parts that can run in parallel, as C geng's `res/mod` does.
+//! `-b`) are built in; [`GraphEnumerator::generate_pruned`] provides C geng's
+//! `PRUNE` and `PREPRUNE` hooks for other hereditary restrictions.
+//! [`EnumerateOptions::res`] and [`EnumerateOptions::modulus`] split a request
+//! into disjoint parts that can run in parallel, as C geng's `res/mod` does.
 //! Sparse6 output is not supported.
 
 use crate::{
@@ -1728,7 +1728,7 @@ pub struct GraphEnumerator {
     /// Connected requests may run a second, complement-side engine.
     second: Option<(Engine, Worker)>,
     /// True when some requested graphs are produced as complements of
-    /// generated ones. Pruning hooks must see the graphs geng constructs, so
+    /// generated ones. Pruning hooks must see the graphs the enumeration constructs, so
     /// pruned runs then use `plain`, built on first use without complements.
     uses_complements: bool,
     plain: Option<Box<GraphEnumerator>>,

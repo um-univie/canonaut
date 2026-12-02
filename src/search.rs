@@ -173,7 +173,7 @@ impl<F: FnMut(&[u32])> AutomorphismObserver for F {
 }
 
 // Keep the existing managers' setup specialized at their call sites even now
-// that geng also calls this entry point with different partition settings.
+// that graph enumeration also calls this entry point with different partition settings.
 #[inline(always)]
 pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     graph: &[usize],

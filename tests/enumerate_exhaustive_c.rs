@@ -1,4 +1,5 @@
-//! Exhaustive differential tests of `geng` against C nauty 2.8.9 `geng`.
+//! Exhaustive differential tests of graph enumeration against C nauty 2.8.9
+//! `geng`.
 //!
 //! Requires the C oracle setup of `geng_c_reference` (`GENG_REFERENCE` pointing
 //! at the pinned C `geng` executable) and the `c-nauty-bench` feature.

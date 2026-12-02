@@ -51,7 +51,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # 1.1.0 supports 32-bit word sizes; keep the library and the geng
+      # 1.1.0 supports 32-bit word sizes; keep the library and the canonaut-enum
       # binary building for wasm32 without an OS entropy source.
       - run: cargo check --locked --lib --bin canonaut-enum --target wasm32-unknown-unknown
 
@@ -113,7 +113,7 @@ jobs:
         run: ./setup.sh
 
   c-reference:
-    name: dense, sparse, and geng nauty 2.8.9 reference
+    name: dense, sparse, and enumeration nauty 2.8.9 reference
     runs-on: ubuntu-latest
     env:
       NAUTY_INCLUDE_DIR: ${{ github.workspace }}/.nauty-reference/nauty2_8_9

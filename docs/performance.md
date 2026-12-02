@@ -110,7 +110,7 @@ What makes the sparse backend fast, in brief:
 - Neighbours are stored as `u32`, and the canonical graph is exported only
   when `canonical_graph()` asks for it.
 
-## Graph generation (`geng`)
+## Graph enumeration (`GraphEnumerator`)
 
 Count-only runs against C `geng` 2.8.9 (`gengL`), single-threaded, median of
 five rounds on an Intel i7-13700 performance core (2026-11-20). As above,
@@ -159,7 +159,7 @@ Most of the following needs C nauty 2.8.9; the README's
 
   A heavier tier runs random graphs and digraphs with loops up to 1,000
   vertices.
-- **geng:** complete output sets compared with C `geng`:
+- **Enumeration:** complete output sets compared with C `geng`:
   - every connectivity flag, degree interval and edge interval through
     order 7 (over 20,000 requests)
   - every degree interval at order 8
@@ -175,4 +175,4 @@ Most of the following needs C nauty 2.8.9; the README's
   - malformed input
   - zero steady-state allocation
 - **Unsafe code:** the sparse kernels' input, output and invalid-input paths
-  pass Miri on x86_64 and i686, as do the geng subset-orbit and reuse tests.
+  pass Miri on x86_64 and i686, as do the enumeration's subset-orbit and reuse tests.
