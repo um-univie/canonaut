@@ -654,11 +654,16 @@ fn refine_with<const SOFTWARE: bool>(
                     } else {
                         cell_split_low = scan_cell_start;
                         largest_bucket_size = -1;
-                        for popcount_bucket in min_count as usize..=max_count as usize {
-                            if context.bucket[popcount_bucket] != 0 {
-                                cell_split_high =
-                                    cell_split_low + context.bucket[popcount_bucket] as i32;
-                                context.bucket[popcount_bucket] = cell_split_low as u32;
+                        let first_bucket = min_count as usize;
+                        for (offset, bucket_entry) in context.bucket
+                            [first_bucket..=max_count as usize]
+                            .iter_mut()
+                            .enumerate()
+                        {
+                            let popcount_bucket = first_bucket + offset;
+                            if *bucket_entry != 0 {
+                                cell_split_high = cell_split_low + *bucket_entry as i32;
+                                *bucket_entry = cell_split_low as u32;
                                 hash_accumulator = mash(
                                     hash_accumulator,
                                     (popcount_bucket as i32 + cell_split_low) as i64,

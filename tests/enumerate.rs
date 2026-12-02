@@ -100,12 +100,10 @@ fn bounds_equal_filtering_unrestricted_output() {
                         let mut seen = 1u64;
                         loop {
                             let old = seen;
-                            for u in 0..6 {
+                            for (u, &row) in graph.adjacency.iter().enumerate().take(6) {
                                 if seen & (1 << u) != 0 {
                                     for v in 0..6 {
-                                        if graph.adjacency[u] & (1usize << (usize::BITS - 1 - v))
-                                            != 0
-                                        {
+                                        if row & (1usize << (usize::BITS - 1 - v)) != 0 {
                                             seen |= 1 << v;
                                         }
                                     }

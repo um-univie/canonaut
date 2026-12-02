@@ -12,7 +12,6 @@ license = "Apache-2.0"
 description = "Rust port of nauty: graph automorphism groups and canonical labelings"
 repository = "https://github.com/um-univie/canonaut"
 documentation = "https://docs.rs/canonaut"
-homepage = "https://github.com/um-univie/canonaut"
 readme = "README.md"
 keywords = ["graph", "canonicalization", "isomorphism", "automorphism", "nauty"]
 categories = ["algorithms", "science", "mathematics"]
