@@ -109,8 +109,8 @@ assert_eq!(total, 12_005_168);
 for r in 0 1 2 3; do canonaut-enum -q 11 $r/4 > part$r.g6 & done; wait
 ```
 Output order is not guaranteed to match C.
-See [the validation notes](repro/geng_review.md) for reference comparisons and
-regression checks.
+See [performance and validation](docs/performance.md) for timings and the
+comparisons with C geng.
 
 ## `DenseGraph` — building a graph
 
@@ -487,7 +487,8 @@ C-reference regression case without requiring C dependencies.
 
 For local performance builds, `RUSTFLAGS="-C target-cpu=native"` enables the
 current CPU's instructions. Keep portable settings for binaries distributed to
-other CPUs. See `repro/optimization_review.md` for measured kernel improvements.
+other CPUs. See [performance and validation](docs/performance.md) for
+measurements on several CPUs.
 
 The supported Rust API is `CanonautManager`, graph containers, graph6 I/O and
 public construction utilities. Search/refinement kernels, dispatch tables and

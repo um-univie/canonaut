@@ -2,9 +2,16 @@
 //!
 //! All operations treat slices as flat arrays of machine-word (usize) elements.
 //! Small sizes (len ≤ 4) are handled with inlined unrolled fast paths that
-//! compile to straight-line code.  Larger sizes use plain scalar loops; with
-//! target-cpu=native LLVM auto-vectorizes these — vcntq_u8 on aarch64 for
-//! and_popcount, 128-bit NEON AND/OR for the rest.
+//! compile to straight-line code.  Larger sizes use plain scalar loops that
+//! LLVM auto-vectorizes for whatever target the crate is built for — for
+//! example vcntq_u8 on aarch64 for and_popcount, 128-bit AND/OR elsewhere.
+//!
+//! Nothing here is tuned to a particular CPU.  The one target difference
+//! handled explicitly is popcount: baseline x86-64 (plain builds and Python
+//! wheels) and RISC-V without Zbb count bits in software, so the popcount
+//! helpers take a `SOFTWARE` parameter (see [`SOFTWARE_POPCOUNT`]) that adds
+//! empty-word tests, and dense refinement switches to a POPCNT-enabled copy
+//! when the CPU has the instruction (`refine::refine`).
 
 /// Whether `count_ones` compiles to a bit trick rather than one instruction:
 /// x86 without POPCNT (the x86-64 baseline that plain builds and Python wheels

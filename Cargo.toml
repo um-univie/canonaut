@@ -16,6 +16,8 @@ homepage = "https://github.com/um-univie/canonaut"
 readme = "README.md"
 keywords = ["graph", "canonicalization", "isomorphism", "automorphism", "nauty"]
 categories = ["algorithms", "science", "mathematics"]
+# Measurement notes and CI configuration live in the repository only.
+exclude = ["/repro/", "/.github/", "/.zenodo.json"]
 
 [features]
 # Compiles benches/c_nauty_helper.c and links the system libnauty so the

@@ -22,15 +22,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with more than half of the possible edges are emitted as complements of
   sparser classes, and connected requests generate their dense part as
   complements of graphs whose complement is connected. Tree requests use a
-  dedicated acyclic-extension path. The optimization steps and their
-  measurements are recorded in `repro/geng_*.md`.
+  dedicated acyclic-extension path. Timings against C geng are in
+  `docs/performance.md`.
 - Built-in restricted classes: `EnumerateOptions::triangle_free`, `square_free`
   and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked against
   brute-force filtering through order 8, OEIS counts through order 10 and C
   geng output sets through order 9. Each node lists only the neighbour sets
-  that keep the graph in the class, so the classes run about as fast as C
-  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 0.91–0.96 times
-  C's time).
+  that keep the graph in the class, so the classes perform the same as C
+  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 1.04–1.10
+  times as fast).
 - `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's `res/mod`
   argument and Python's `res=`/`modulus=`. Parts are disjoint and cover the
   output, so they can run in parallel; they are not the same parts as C
@@ -66,12 +66,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selection reuses the cell index refinement has just built. Neighbours are
   stored as `u32` (row offsets stay `usize`, so the edge count is not
   limited), and `SparseCanonautManager::canonical_graph()` writes the
-  sorted canonical graph only when asked for. Against C sparsenauty on the
-  same input, with the graph validated once, every benchmark graph but
-  three runs in 0.24–0.98 times C's time (random degree 8 at 10,000
-  vertices: 0.30×; 100 × 100 grid: 0.24×; Paley 401: 0.81×); the CFI graph
-  over 10 vertices and the Hadamard graphs of order 16 and 32 take 1.02–1.10
-  times C's time.
+  sorted canonical graph only when asked for. After an individualization
+  the cell index is patched from the previous partition while many
+  vertices share cells, and rebuilt otherwise.
+- Sparse performance against C sparsenauty on the same input, with the graph
+  validated once and both built for the same target, in hardware cycles on
+  four x86-64 CPUs (Sandy Bridge, Broadwell, Cascade Lake, Zen 2). For a
+  baseline x86-64 build, as in plain `cargo build` and the Python wheels,
+  large random graphs and digraphs are faster than C (random degree 3 at
+  10,000 vertices: 1.77–3.26×; random digraphs at 1,000 vertices:
+  1.61–1.82×). Small, highly symmetric graphs perform the same as C or
+  slightly faster (cycles 0.90–1.28×, CFI 0.99–1.17×, Paley 401
+  1.10–1.48×, Hadamard of order 16 0.97–1.03×). No benchmark graph is
+  slower. Here speedups within 10% count as the same performance and only
+  1.5× or more as faster. Measurements are in `docs/performance.md`.
 - Sparse C-reference comparisons, relabeling and generator checks, malformed
   CSR tests, allocation regression checks, and a 100,000-vertex storage test.
   A larger differential tier covers random graphs and digraphs with loops up
@@ -79,7 +87,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `sparse` benchmark group comparing against C `sparsenauty` on identical
   CSR input. Search trees match C's node for node; per-call validation is
   linear, and automorphism checks use marks as C does. Measurements are in
-  `repro/sparse_review.md`.
+  `docs/performance.md`.
 
 #### Groups and canonicalization API
 
@@ -118,6 +126,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Dense refinement is faster in builds for baseline x86-64, which cannot
+  assume POPCNT and so count bits in software. It checks for POPCNT once at
+  run time (std's cached `is_x86_feature_detected!`) and then runs a copy
+  compiled with it. Without POPCNT it skips empty intersections before
+  counting, as nauty does. Builds that already enable POPCNT, and other
+  architectures, compile as before. On seven x86 CPUs (Sandy Bridge to
+  Cascade Lake, Zen 2), a baseline build now refines as fast as an
+  x86-64-v2 one. Speedups over C: Paley 401 goes from 1.38–2.31× to
+  1.83–3.07× (faster), the CFI graph over 10 vertices from 0.96–1.17× to
+  1.07–1.22× (the same performance or slightly faster).
 - The search's vertex-invariant hook, unused by the dense manager, is now
   complete: it refines again after an invariant splits cells, receives the
   target-cell position, and sorts without allocating. Sparse digraphs require
@@ -125,6 +143,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Depend on `rand` without default features: only the seeded `SmallRng`
   behind `generators::generate_random_graph` is used, so `getrandom` and
   `rand_chacha` are no longer pulled in. Generated graphs are unchanged.
+- `docs/performance.md` summarizes timings against C nauty, sparsenauty and
+  geng, and the checks against C. It replaces the review notes in `repro/`,
+  which now holds only the paper's reproduction scripts and data and is no
+  longer part of the published crate.
 - CI checks formatting, the wasm32 build, and the dense, sparse and geng
   suites against a pinned C nauty 2.8.9.
 
@@ -167,10 +189,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reject Python multigraph objects explicitly instead of silently dropping
   parallel-edge multiplicities.
 - Add separate checked/validated input benchmarks; see
-  `repro/input_validation_review.md` for before/after and C-nauty measurements.
+  [`repro/input_validation_review.md`](https://github.com/um-univie/canonaut/blob/v1.1.0/repro/input_validation_review.md) for
+  before/after and C-nauty measurements.
 - Reduce repeated manager setup checks using private buffer invariants and
   add a single-word input fast path. Keep the existing refinement scan after
-  broader benchmarks rejected alternatives; see `repro/setup_optimization.md`.
+  broader benchmarks rejected alternatives; see
+  [`repro/setup_optimization.md`](https://github.com/um-univie/canonaut/blob/v1.1.0/repro/setup_optimization.md).
 
 ### Correctness and performance
 
@@ -197,7 +221,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Accelerate adjacency permutation and automorphism checks by clearing the
   lowest set bit instead of recomputing a shift to clear the highest one.
 - Add optional C-nauty differential tests and configurable nauty include/library
-  directories. See `repro/optimization_review.md` for measured performance.
+  directories. See
+  [`repro/optimization_review.md`](https://github.com/um-univie/canonaut/blob/v1.1.0/repro/optimization_review.md) for measured
+  performance.
 
 ### Added
 
