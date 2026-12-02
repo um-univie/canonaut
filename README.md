@@ -427,7 +427,7 @@ failing. Regenerate the committed sample with
 Lints and undefined-behaviour checks, as run in CI:
 
 ```sh
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --features dev-tools -- -D warnings
 MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --lib -- \
   --skip g6 --skip large --skip smoke --skip fuzz \
   --skip hard_instances --skip test_graphs --skip test_random --skip test_known

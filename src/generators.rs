@@ -1,6 +1,7 @@
 //! Deterministic graph generators used by the test suite, the Criterion
 //! benchmarks (`benches/bench.rs`), and the measurement binaries
-//! (`src/bin/memcheck.rs`, `src/bin/profile.rs`).
+//! (`src/bin/memcheck.rs` and `src/bin/profile.rs`, built with the
+//! `dev-tools` feature).
 //!
 //! Every generator returns a flat MSB-0 bit-matrix (`n * m` `usize` words,
 //! `m = ceil(n / usize::BITS)`) in the layout expected by

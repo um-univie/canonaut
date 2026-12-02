@@ -147,6 +147,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   geng, and the checks against C. It replaces the review notes in `repro/`,
   which now holds only the paper's reproduction scripts and data and is no
   longer part of the published crate.
+- The measurement binaries `memcheck` and `profile` require the new
+  `dev-tools` feature, so `cargo install canonaut` installs only `canonaut-enum`.
 - CI checks formatting, the wasm32 build, and the dense, sparse and geng
   suites against a pinned C nauty 2.8.9.
 

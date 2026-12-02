@@ -20,7 +20,7 @@ the two can be diffed against each other.
 cargo test                    # 105 tests, incl. the committed smoke corpus
 cargo test -- --include-ignored   # + the full pynauty cross-validation
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --features dev-tools -- -D warnings
 ```
 
 Changes to the search, refinement, or bitset routines should also be checked

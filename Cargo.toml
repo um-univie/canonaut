@@ -24,6 +24,10 @@ exclude = ["/repro/", "/.github/", "/.zenodo.json"]
 # Criterion benchmarks can compare against the C reference implementation.
 # Requires nauty >= 2.8 headers/library under /usr/local.
 c-nauty-bench = []
+# Builds the measurement binaries `memcheck` (heap traffic and peak RSS for
+# repro/) and `profile` (a workload loop for profilers), so that
+# `cargo install canonaut` installs only `canonaut-enum`.
+dev-tools = []
 
 [dependencies]
 # Only the seeded SmallRng behind generators::generate_random_graph: no OS
@@ -37,6 +41,14 @@ cc = "1"
 [dev-dependencies]
 rand = "0.9.2"
 criterion = "0.8.1"
+
+[[bin]]
+name = "memcheck"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "profile"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "compare_stats"

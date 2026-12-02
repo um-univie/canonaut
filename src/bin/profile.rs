@@ -1,8 +1,8 @@
 //! Repeat a workload for a sampling profiler or Callgrind.
 //!
-//! cargo run --profile flamegraph --bin profile -- random 512 1000
-//! cargo run --profile flamegraph --bin profile -- colored 64 100000
-//! cargo run --profile flamegraph --bin profile -- cfi 20 100
+//! cargo run --profile flamegraph --features dev-tools --bin profile -- random 512 1000
+//! cargo run --profile flamegraph --features dev-tools --bin profile -- colored 64 100000
+//! cargo run --profile flamegraph --features dev-tools --bin profile -- cfi 20 100
 //!
 //! For CFI, n is the base order (graph order 10n); for Hadamard it is
 //! the matrix order (graph order 2n). All graph generation is outside the loop.
