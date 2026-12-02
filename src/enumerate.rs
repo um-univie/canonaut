@@ -2310,7 +2310,8 @@ mod tests {
         // Every request is generated both directly and through complements;
         // canonical outputs must agree as multisets (so no duplicates either).
         let mut transformed = 0;
-        for n in 1..=8usize {
+        // Miri, which interprets every step, stops at order 5.
+        for n in 1..=if cfg!(miri) { 5 } else { 8usize } {
             let all = n * (n - 1) / 2;
             let half = all / 2;
             let mut ranges = vec![(0, None), (half, Some(half + 1)), (half + 1, None)];
@@ -2484,8 +2485,9 @@ mod tests {
         }
         let n = 6;
         let mut level = LevelState::new(1 << n, true).unwrap();
-        // Every graph on 6 vertices: rows from the 15 edge bits.
-        for edges in 0u32..1 << 15 {
+        // Every graph on 6 vertices: rows from the 15 edge bits. Miri, which
+        // interprets every step, checks a spread-out sample instead.
+        for edges in (0u32..1 << 15).step_by(if cfg!(miri) { 257 } else { 1 }) {
             let mut graph = [0; 6];
             let mut k = 0;
             for v in 0..n {

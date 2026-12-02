@@ -1134,7 +1134,8 @@ mod first_path_group_tests {
     /// plain and coloured, and lists the same elements as Schreier–Sims.
     #[test]
     fn first_path_chain_is_used_and_exact() {
-        for n in 1..=7 {
+        // Miri interprets every step, so it checks only the smaller orders.
+        for n in 1..=if cfg!(miri) { 4 } else { 7 } {
             let mut graphs = Vec::new();
             GraphEnumerator::new(EnumerateOptions::new(n))
                 .unwrap()

@@ -488,8 +488,9 @@ MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --lib -- \
 ```
 
 The Miri subset reaches every unsafe path (1 to 4 words per row) through
-`tests::test_word_boundary_paths` in about seven minutes; the corpus tests
-would take days under Miri.
+`tests::test_word_boundary_paths`. It takes about an hour and a half in CI;
+the corpus tests would take days under Miri. Tests that only check results
+over many graphs run at smaller sizes under Miri (`cfg!(miri)`).
 
 ## Benchmarks
 
