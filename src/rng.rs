@@ -20,41 +20,6 @@ impl RngState {
         }
     }
 
-    pub fn init(&mut self, seed: usize) {
-        self.init_with_two_seeds(seed, 0);
-    }
-
-    pub fn init_with_two_seeds(&mut self, seed1: usize, seed2: usize) {
-        self.kissx = 1234567890987654321_u64.wrapping_add(seed1 as u64);
-        self.kissy = 362436362436362436_u64.wrapping_add((seed2 as u64).wrapping_mul(997));
-        self.kissc = 123456123456123456_u64;
-        self.kissz = 1066149217761810_u64;
-
-        // Warm up the generator
-        for _ in 0..1000 {
-            self.next_random();
-        }
-    }
-
-    /// Seeds from the current time mixed with `extra`; returns the seed used.
-    /// Doesn't need to match nauty's C `initialize` bit-for-bit, just comparable entropy.
-    pub fn init_with_time(&mut self, extra: usize) -> usize {
-        let time_val = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as f64
-            * 1e-6;
-
-        let seed = if time_val > 1660000000.0 {
-            (time_val * 2100001.0) as usize
-        } else {
-            (time_val + 212300021.0) as usize
-        };
-
-        self.init_with_two_seeds(seed, extra);
-        seed
-    }
-
     pub fn next_random(&mut self) -> usize {
         self.kisst = (self.kissx << 58).wrapping_add(self.kissc);
         self.kissc = self.kissx >> 6;
@@ -92,19 +57,8 @@ mod tests {
     }
 
     #[test]
-    fn test_rng_state_seeding() {
-        let mut generator = RngState::new();
-        generator.init(12345);
-
-        // After initialization with seed, values should be different from defaults
-        assert_ne!(generator.kissx, 1234567890987654321);
-        assert_ne!(generator.kissy, 362436362436362436);
-    }
-
-    #[test]
     fn test_rng_randomness() {
         let mut generator = RngState::new();
-        generator.init(42);
 
         let first = generator.next_random();
         let second = generator.next_random();
@@ -121,26 +75,12 @@ mod tests {
         let mut first_generator = RngState::new();
         let mut second_generator = RngState::new();
 
-        first_generator.init(12345);
-        second_generator.init(12345);
-
-        // Same seed should produce same sequence
+        // Generators in the same state produce the same sequence
         for _ in 0..10 {
             assert_eq!(
                 first_generator.next_random(),
                 second_generator.next_random()
             );
         }
-    }
-
-    #[test]
-    fn test_two_seed_initialization() {
-        let mut generator = RngState::new();
-        generator.init_with_two_seeds(111, 222);
-
-        let first = generator.next_random();
-        let second = generator.next_random();
-
-        assert_ne!(first, second);
     }
 }

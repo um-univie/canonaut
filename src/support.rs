@@ -1,6 +1,5 @@
 use crate::bit_ops::WORDSIZE;
 use crate::bit_ops::{BIT_USIZE, W, WMASK, WSHIFT};
-use crate::io::OutputStream;
 use crate::refine::GraphContext;
 use crate::simd_ops::{andn_any, intersect_inplace};
 use crate::structs::BitSetOpsMSB0;
@@ -133,67 +132,6 @@ fn permute_set_multiword(
     }
 }
 
-pub fn int_to_string(integer: u32, s: &mut String) {
-    let int_str = integer.to_string();
-    s.push_str(&int_str);
-}
-
-/// Computes the orbit decomposition (connected components) of a permutation defined by `permutation`.
-///
-/// `orbits` is an output buffer. After execution, `orbits[i]` will contain the
-/// canonical representative (the smallest index) of the cycle that `i` belongs to.
-///
-/// `permutation` must be a valid permutation of `0..vertex_count`.
-///
-/// Returns the total number of disjoint cycles (orbits).
-///
-/// # Examples
-///
-/// ```text
-/// use canonaut::support::compute_orbits;
-/// let permutation = [1, 2, 0, 4, 3];
-/// // Cycles: (0 -> 1 -> 2 -> 0) and (3 -> 4 -> 3)
-/// // Representatives: min(0,1,2)=0 and min(3,4)=3
-///
-/// let mut orbits = [0; 5];
-/// let count = compute_orbits(&mut orbits, &permutation, 5);
-///
-/// assert_eq!(count, 2);
-/// assert_eq!(orbits, [0, 0, 0, 3, 3]);
-/// ```
-pub fn compute_orbits(orbits: &mut [u32], permutation: &[u32], vertex_count: u32) -> u32 {
-    let limit = vertex_count as usize;
-    // Slice inputs to 'vertex_count'. This helps the optimizer elide bounds checks
-    // inside the loop because it knows the range of 'vertex_index' matches the slice length.
-    let orbits = &mut orbits[..limit];
-    let permutation = &permutation[..limit];
-
-    // Initialize with a sentinel (!0 is u32::MAX) to mark unvisited nodes.
-    orbits.fill(!0);
-
-    let mut orbit_count = 0;
-
-    for vertex_index in 0..limit {
-        // If the node is still marked with the sentinel, it hasn't been visited
-        // by a smaller root yet. Thus, 'vertex_index' is the representative of a new cycle.
-        if orbits[vertex_index] == !0 {
-            orbit_count += 1;
-            let root = vertex_index as u32;
-            let mut cycle_cursor = vertex_index;
-
-            // Traverse the cycle and mark all nodes with the root ID.
-            // We stop when we hit a node that has already been visited (which will be 'vertex_index').
-            while orbits[cycle_cursor] == !0 {
-                orbits[cycle_cursor] = root;
-                // Update cycle_cursor. Note: This will panic if permutation[cycle_cursor] >= vertex_count, ensuring safety.
-                cycle_cursor = permutation[cycle_cursor] as usize;
-            }
-        }
-    }
-
-    orbit_count
-}
-
 /// Equivalent of C's fmperm(): compute (fixed_points, min_cycle_representatives) from a permutation.
 /// fixed_points = vertices fixed by permutation; min_cycle_representatives = fixed_points ∪ {minimum element of each non-trivial cycle}.
 #[inline]
@@ -318,22 +256,6 @@ pub fn mark_partition_fixed_points(
             };
         }
         vertex_index += 1;
-    }
-}
-
-pub fn sortparallel<T: Ord + Clone, U: Clone>(keys: &mut [T], values: &mut [U]) {
-    assert_eq!(keys.len(), values.len());
-
-    // 1. Combine keys and values into a new vector of OWNED tuples (requires cloning)
-    let mut pairs: Vec<(T, U)> = keys.iter().cloned().zip(values.iter().cloned()).collect();
-
-    // 2. Sort the combined vector
-    pairs.sort_by(|left, right| left.0.cmp(&right.0));
-
-    // 3. Write the sorted data back into the original slices
-    for (pair_index, (key, value)) in pairs.into_iter().enumerate() {
-        keys[pair_index] = key;
-        values[pair_index] = value;
     }
 }
 
@@ -639,10 +561,6 @@ pub fn select_target_cell(
     *cellpos = cell_start;
 }
 
-pub fn intersect_prune(set1: &mut [usize], set2: &[usize]) {
-    intersect_inplace(set1, set2, set1.len());
-}
-
 #[inline]
 pub fn individualize_vertex(
     lab: &mut [u32],
@@ -704,35 +622,6 @@ pub fn prune_by_generators(
         }
     }
 }
-fn write_formatted(
-    output: &mut OutputStream,
-    format: &'static str,
-    args: &[&dyn std::fmt::Display],
-) {
-    let formatted = match format {
-        "{:.0}" => format!("{:.0}", args[0]),
-        "{:.0}*{}" => format!("{:.0}*{}", args[0], args[1]),
-        _ => panic!("Unsupported format string"),
-    };
-    let _ = output.write(formatted.as_bytes());
-}
-
-pub fn writegroupsize(
-    output: &mut OutputStream,
-    group_size_mantissa: f64,
-    group_size_exponent: u32,
-) {
-    if group_size_exponent == 0 {
-        write_formatted(output, "{:.0}", &[&(group_size_mantissa + 0.1f64)]);
-    } else {
-        write_formatted(
-            output,
-            "{:.0}*{}",
-            &[&(group_size_mantissa + 0.1f64), &group_size_exponent],
-        );
-    }
-}
-
 /// Guards against a caller built against a different word size or a different
 /// nauty version than this port targets (nauty's `nauty_check`).
 pub fn check_build_consistency(wordsize: u32, version: u32) {
@@ -741,103 +630,5 @@ pub fn check_build_consistency(wordsize: u32, version: u32) {
     }
     if version != 28090 {
         eprintln!("canonaut: version mismatch (this port targets nauty 2.8.9)");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // The original implementation (for reference/comparison)
-    fn orbjoin_original(orbits: &mut [u32], permutation: &[u32], vertex_count: u32) -> u32 {
-        let mut vertex_index: u32;
-        let mut cycle_cursor: u32;
-        let mut orbit_count: u32 = 0;
-        vertex_index = 0;
-        while vertex_index < vertex_count {
-            orbits[vertex_index as usize] = vertex_index;
-            vertex_index += 1;
-        }
-        vertex_index = 0;
-        while vertex_index < vertex_count {
-            if orbits[vertex_index as usize] == vertex_index {
-                orbit_count += 1;
-                cycle_cursor = vertex_index;
-                while {
-                    cycle_cursor = permutation[cycle_cursor as usize];
-                    cycle_cursor != vertex_index
-                } {
-                    orbits[cycle_cursor as usize] = vertex_index;
-                }
-            }
-            vertex_index += 1;
-        }
-        orbit_count
-    }
-
-    // Helper: Fisher-Yates shuffle to generate a random permutation
-    // Uses a simple LCG to avoid adding 'rand' dependency for this snippet.
-    fn generate_random_permutation(vertex_count: usize, seed: u64) -> Vec<u32> {
-        let mut rng_state = seed;
-        let mut permutation: Vec<u32> = (0..vertex_count as u32).collect();
-
-        for shuffle_index in (1..vertex_count).rev() {
-            // Linear Congruential Generator
-            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let swap_index = (rng_state as usize) % (shuffle_index + 1);
-            permutation.swap(shuffle_index, swap_index);
-        }
-        permutation
-    }
-
-    #[test]
-    fn test_equivalence_fuzz() {
-        let vertex_count = 100;
-        let iterations = 1000;
-
-        for seed in 0..iterations {
-            let permutation = generate_random_permutation(vertex_count, seed as u64);
-
-            // Run Original
-            let mut orbits_orig = vec![0; vertex_count];
-            let count_orig = orbjoin_original(&mut orbits_orig, &permutation, vertex_count as u32);
-
-            // Run Optimized
-            let mut orbits_opt = vec![0; vertex_count];
-            let count_opt = compute_orbits(&mut orbits_opt, &permutation, vertex_count as u32);
-
-            // Assert Correctness
-            assert_eq!(
-                count_orig, count_opt,
-                "Cycle counts do not match for seed {}",
-                seed
-            );
-            assert_eq!(
-                orbits_orig, orbits_opt,
-                "Orbit arrays do not match for seed {}",
-                seed
-            );
-        }
-    }
-
-    #[test]
-    fn test_edge_cases() {
-        // Case 1: Identity (everyone points to self)
-        let permutation = [0, 1, 2, 3];
-        let mut orbits = [0; 4];
-        assert_eq!(compute_orbits(&mut orbits, &permutation, 4), 4);
-        assert_eq!(orbits, [0, 1, 2, 3]);
-
-        // Case 2: One big cycle (0->1->2->3->0)
-        let permutation = [1, 2, 3, 0];
-        let mut orbits = [0; 4];
-        assert_eq!(compute_orbits(&mut orbits, &permutation, 4), 1);
-        assert_eq!(orbits, [0, 0, 0, 0]);
-
-        // Case 3: Swap pairs (0<->1, 2<->3)
-        let permutation = [1, 0, 3, 2];
-        let mut orbits = [0; 4];
-        assert_eq!(compute_orbits(&mut orbits, &permutation, 4), 2);
-        assert_eq!(orbits, [0, 0, 2, 2]);
     }
 }

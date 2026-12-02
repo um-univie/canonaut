@@ -1,5 +1,4 @@
 use crate::bit_ops::{W, WMASK, WSHIFT};
-use crate::search::canonicalize;
 use crate::simd_ops::{SOFTWARE_POPCOUNT, and_popcount, or_reduce_masked, popcount_often_zero};
 use crate::structs::BitSetOpsMSB0;
 use crate::structs::manager::*;
@@ -56,13 +55,6 @@ impl GraphContext {
         let words_per_vertex = words_per_vertex as usize;
         if self.work_bitset.len() < words_per_vertex {
             self.work_bitset.resize(words_per_vertex, 0);
-        }
-    }
-
-    fn ensure_dnwork_size(&mut self, words_per_vertex: u32) {
-        let words_per_vertex = words_per_vertex as usize;
-        if self.dense_workspace.len() < 2 * 500 * words_per_vertex {
-            self.dense_workspace.resize(2 * 500 * words_per_vertex, 0);
         }
     }
 }
@@ -1326,39 +1318,6 @@ pub fn target_cell(
             cell_index
         }
     }
-}
-
-pub fn dense_canonize(
-    graph: &mut [usize],
-    labeling: &mut [u32],
-    partition: &mut [u32],
-    orbits: &mut [u32],
-    options: &mut CanonautOptions,
-    stats: &mut Statistics,
-    words_per_vertex: u32,
-    number_of_vertices: u32,
-    canonical_graph: Option<&mut [usize]>,
-    context: &mut GraphContext,
-) {
-    context.ensure_dnwork_size(words_per_vertex);
-    // Split borrow: dense_workspace needs &mut, rest of context needed by canonicalize.
-    // Use a temporary to avoid simultaneous mutable borrows.
-    let mut dense_workspace = std::mem::take(&mut context.dense_workspace);
-    canonicalize::<false>(
-        graph,
-        labeling,
-        partition,
-        None,
-        orbits,
-        options,
-        stats,
-        &mut dense_workspace,
-        words_per_vertex,
-        number_of_vertices,
-        canonical_graph,
-        context,
-    );
-    context.dense_workspace = dense_workspace;
 }
 
 pub fn refine_freedyn() {

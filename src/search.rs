@@ -113,6 +113,10 @@ pub fn validate_dispatch_vector(dispatch_vec: &DispatchVec) -> bool {
 /// `USE_INVARIANTS` specializes the recursive search so dense callers retain
 /// their invariant-free hot path. Sparse digraphs enable vertex invariants;
 /// both specializations use the same search and pruning implementation.
+///
+/// The managers enter the search through their own wrappers; this nauty-style
+/// entry point is kept for the tests that drive the search directly.
+#[cfg(test)]
 #[inline]
 pub fn canonicalize<const USE_INVARIANTS: bool>(
     graph: &[usize],
