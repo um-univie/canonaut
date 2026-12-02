@@ -17,7 +17,7 @@ the two can be diffed against each other.
 ## Before opening a pull request
 
 ```sh
-cargo test                    # 105 tests, incl. the committed smoke corpus
+cargo test                    # includes the committed smoke corpus
 cargo test -- --include-ignored   # + the full pynauty cross-validation
 cargo fmt --all --check
 cargo clippy --all-targets --features dev-tools -- -D warnings
