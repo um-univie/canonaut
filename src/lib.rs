@@ -25,12 +25,14 @@
 //!
 //! | Module | Purpose |
 //! |--------|---------|
-//! [`structs`] | Public types: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::Statistics`] |
-//! [`geng`] | Streaming generation of nonisomorphic simple undirected graphs |
-//! [`group`] | Permutation groups from generators: order, membership, element enumeration |
-//! [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
-//! [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
-//! [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
+//! | [`structs`] | Graphs and managers: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::ValidatedGraph`], [`structs::ValidatedSparseGraph`], [`structs::Statistics`] |
+//! | [`geng`] | Streaming generation of nonisomorphic simple undirected graphs |
+//! | [`group`] | Permutation groups from generators: order, membership, element enumeration |
+//! | [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
+//! | [`generators`] | Deterministic test graphs: cycles, paths, random, CFI, Hadamard, Paley |
+//! | [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
+//! | [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
+//! | [`io`] | Deprecated C stdio shims, to be removed in 2.0 |
 
 // The core search routines mirror nauty's C entry points (`nauty()`,
 // `refine()`, `targetcell()`, …) argument-for-argument so that the port can be

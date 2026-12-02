@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+/// Bits per bitset word: the target's `usize` width.
 pub const WORDSIZE: usize = usize::BITS as usize;
 
 /// Bitset operations using MSB-0 (most-significant-bit = index 0) ordering.

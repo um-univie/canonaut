@@ -11,14 +11,23 @@
 use crate::structs::graph::{DenseGraph, add_one_edge};
 use crate::utilities::words_needed;
 
+/// Why a graph6 record could not be decoded.
 #[derive(Debug, PartialEq)]
 pub enum Graph6Error {
+    /// The record has no bytes.
     EmptyInput,
+    /// The record is sparse6 or digraph6, which are not supported.
     NotGraph6Format,
+    /// A byte outside graph6's printable range `63..=126`.
     InvalidByte(u8),
+    /// The record ends before its adjacency is complete.
     UnexpectedEnd,
+    /// Bytes follow the adjacency.
     TrailingData,
+    /// The unused bits of the last adjacency byte are not zero.
     InvalidPadding,
+    /// The order exceeds nauty's limit of about 2^31 vertices, or the
+    /// adjacency size overflows this target's `usize`.
     UnsupportedOrder,
 }
 
@@ -153,7 +162,12 @@ pub enum Graph6ReadError {
     /// Reading from the underlying source failed.
     Io(std::io::Error),
     /// The record on `line` (1-based, counting every physical line) is invalid.
-    Parse { line: usize, error: Graph6Error },
+    Parse {
+        /// 1-based line number.
+        line: usize,
+        /// What was wrong with the record.
+        error: Graph6Error,
+    },
 }
 
 impl std::fmt::Display for Graph6ReadError {

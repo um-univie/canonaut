@@ -144,10 +144,14 @@ fn bit(v: usize) -> usize {
 /// As in C geng, a target order of 1 emits its single graph without calling
 /// either hook.
 pub trait EnumeratePrune {
+    /// Called on each candidate child before its canonicity test; return
+    /// `true` to reject it. The default accepts every graph.
     fn preprune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
         let _ = (graph, target_order);
         false
     }
+    /// Called on each accepted graph before it is extended or output; return
+    /// `true` to reject it. The default accepts every graph.
     fn prune(&mut self, graph: EnumeratedGraph<'_>, target_order: usize) -> bool {
         let _ = (graph, target_order);
         false
@@ -268,18 +272,25 @@ impl Subsets {
     }
 }
 
-/// Bounds are inclusive. Impossible bounds generate no graphs.
+/// What to generate: the order, inclusive edge and degree bounds, and
+/// optional restrictions. Bounds that no graph meets generate no graphs.
 ///
 /// Construct with [`EnumerateOptions::new`] and set fields; new options may be
 /// added in minor releases.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EnumerateOptions {
+    /// Number of vertices, from 1 to the machine word size (64 or 32).
     pub order: usize,
+    /// Fewest edges (C geng's `mine` in `mine:maxe`). Defaults to 0.
     pub min_edges: usize,
+    /// Most edges, or `None` for no upper bound.
     pub max_edges: Option<usize>,
+    /// Smallest vertex degree (C geng `-d`). Defaults to 0.
     pub min_degree: usize,
+    /// Largest vertex degree (C geng `-D`), or `None` for no bound.
     pub max_degree: Option<usize>,
+    /// Only connected graphs (C geng `-c`).
     pub connected: bool,
     /// Canonically label each output using the uncoloured dense algorithm.
     pub canonical: bool,
@@ -308,6 +319,8 @@ pub struct EnumerateOptions {
 }
 
 impl EnumerateOptions {
+    /// All graphs of `order` vertices: no bounds or restrictions, construction
+    /// labelling, a 256 MiB table budget and no splitting.
     pub fn new(order: usize) -> Self {
         Self {
             order,
@@ -327,16 +340,23 @@ impl EnumerateOptions {
     }
 }
 
+/// Why a request could not be generated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EnumerateError {
+    /// The order is zero or larger than the machine word size.
     UnsupportedOrder(usize),
+    /// A lower edge or degree bound exceeds the corresponding upper bound.
     InvalidBounds,
     /// Subset storage would exceed [`EnumerateOptions::table_memory_limit`]. For
     /// trees and restricted classes this can be returned during generation.
     TableMemoryLimit,
+    /// The allocator could not provide the subset tables.
     AllocationFailed,
+    /// More graphs than fit in a `u64`.
     CountOverflow,
+    /// Canonical labelling of an output graph failed with this nauty status
+    /// code. This indicates a bug.
     Canonicalization(u32),
     /// `modulus` is zero or `res` is not below it.
     InvalidSplit,
@@ -365,6 +385,7 @@ pub struct EnumeratedGraph<'a> {
     adjacency: &'a [usize],
 }
 impl EnumeratedGraph<'_> {
+    /// Number of vertices.
     pub fn order(&self) -> usize {
         self.adjacency.len()
     }
@@ -383,10 +404,14 @@ impl EnumeratedGraph<'_> {
     }
 }
 
+/// Totals from one generation run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EnumerationStats {
+    /// Number of graphs passed to the visitor.
     pub graphs: u64,
+    /// Number of graphs with each edge count: `by_edges[e]` counts those with
+    /// `e` edges, for `e` in `0..=order * (order - 1) / 2`.
     pub by_edges: Vec<u64>,
     /// False when the visitor requested early termination.
     pub completed: bool,
@@ -1709,6 +1734,15 @@ pub struct GraphEnumerator {
     plain: Option<Box<GraphEnumerator>>,
 }
 impl GraphEnumerator {
+    /// Checks `options` and allocates the subset tables. The generator can
+    /// then run any number of times.
+    ///
+    /// # Errors
+    ///
+    /// [`EnumerateError::UnsupportedOrder`], [`EnumerateError::InvalidBounds`] or
+    /// [`EnumerateError::InvalidSplit`] for invalid options, and
+    /// [`EnumerateError::TableMemoryLimit`] or [`EnumerateError::AllocationFailed`]
+    /// when the tables do not fit.
     pub fn new(options: EnumerateOptions) -> Result<Self, EnumerateError> {
         // Complements of a restricted class are not in it, so restricted
         // requests are generated directly.
@@ -1888,6 +1922,7 @@ impl GraphEnumerator {
             plain: None,
         })
     }
+    /// The options the generator was built with.
     pub fn options(&self) -> &EnumerateOptions {
         &self.options
     }

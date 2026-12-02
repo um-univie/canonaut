@@ -3,7 +3,7 @@
 //! (`src/bin/memcheck.rs`, `src/bin/profile.rs`).
 //!
 //! Every generator returns a flat MSB-0 bit-matrix (`n * m` `usize` words,
-//! `m = ceil(n / 64)`) in the layout expected by
+//! `m = ceil(n / usize::BITS)`) in the layout expected by
 //! [`CanonautManager::canonize`](crate::structs::CanonautManager::canonize),
 //! so the same buffer can be handed unchanged to the C reference
 //! implementation in the comparison benchmarks.
@@ -11,10 +11,12 @@
 use crate::structs::graph::add_one_edge;
 use crate::utilities::words_needed;
 
+/// `n` vertices, no edges.
 pub fn generate_empty_graph(number_of_vertices: usize) -> Vec<usize> {
     vec![0; words_needed(number_of_vertices) * number_of_vertices]
 }
 
+/// The cycle `0 - 1 - ... - (n-1) - 0`. One vertex gives the empty graph.
 pub fn generate_cycle_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     if number_of_vertices == 1 {
@@ -31,6 +33,7 @@ pub fn generate_cycle_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// The complete graph on `n` vertices, without loops.
 pub fn generate_complete_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
@@ -43,6 +46,7 @@ pub fn generate_complete_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// The path `0 - 1 - ... - (n-1)`.
 pub fn generate_path_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
@@ -57,6 +61,9 @@ pub fn generate_path_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// An Erdős–Rényi graph: each of the `n(n-1)/2` edges is present with
+/// probability `density`. The same `seed` gives the same graph on every
+/// target.
 pub fn generate_random_graph(number_of_vertices: usize, density: f64, seed: u64) -> Vec<usize> {
     use rand::{SeedableRng, rngs::SmallRng};
     let mut graph = generate_empty_graph(number_of_vertices);
@@ -73,6 +80,7 @@ pub fn generate_random_graph(number_of_vertices: usize, density: f64, seed: u64)
     graph
 }
 
+/// The star with centre 0 and leaves `1..n`.
 pub fn generate_star_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;

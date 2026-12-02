@@ -281,16 +281,20 @@ impl SparseGraph {
         &self.adjacency_list[start..end]
     }
 
+    /// Grows `adjacency_list` to at least `capacity` entries, padding with 0.
     pub fn resize_adjacency_list(&mut self, capacity: usize) {
         if capacity > self.adjacency_list.len() {
             self.adjacency_list.resize(capacity, 0)
         }
     }
+    /// Grows `vertex_out_degrees` to at least `capacity` entries, padding
+    /// with 0.
     pub fn resize_vertex_out_degrees(&mut self, capacity: usize) {
         if capacity > self.vertex_out_degrees.len() {
             self.vertex_out_degrees.resize(capacity, 0)
         }
     }
+    /// Grows `edge_indices` to at least `capacity` entries, padding with 0.
     pub fn resize_edge_indices(&mut self, capacity: usize) {
         if capacity > self.edge_indices.len() {
             self.edge_indices.resize(capacity, 0)

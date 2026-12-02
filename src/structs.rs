@@ -1,3 +1,5 @@
+//! Graph containers, the dense and sparse managers, and their results.
+
 pub mod bitset;
 pub mod graph;
 pub mod manager;

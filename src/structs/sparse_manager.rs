@@ -166,6 +166,7 @@ impl SparseCanonautManager {
         self
     }
 
+    /// Group size, orbit count and search statistics of the last call.
     pub fn statistics(&self) -> &Statistics {
         &self.statistics
     }
