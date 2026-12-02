@@ -31,7 +31,7 @@
 //! | [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
 //! | [`generators`] | Deterministic test graphs: cycles, paths, random, CFI, Hadamard, Paley |
 //! | [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
-//! | [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
+//! | [`structs::bitset`] | [`structs::BitSetOpsMSB0`]: MSB-0 bitset operations on `[usize]` |
 //! | [`io`] | Deprecated C stdio shims, to be removed in 2.0 |
 
 // The core search routines mirror nauty's C entry points (`nauty()`,

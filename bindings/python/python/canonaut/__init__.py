@@ -1,5 +1,5 @@
 """
-canonaut — ergonomic Python bindings for canonaut (a safe Rust port of nauty).
+Python bindings for canonaut, a safe Rust port of nauty.
 
 High-level API (this module): works with arbitrary hashable node labels
 (ints, strings, tuples, ...), dict-based vertex colors, and duck-types
@@ -112,7 +112,7 @@ def _resolve_colors(colors, node_list):
 
 
 def _prepare(edges, nodes, colors, directed):
-    """Resolve a graph and colouring to integer vertices for the raw API."""
+    """Resolve a graph and coloring to integer vertices for the raw API."""
     like = _graph_like(edges)
     if like is not None:
         edges, inferred_nodes, inferred_directed = like
@@ -137,11 +137,11 @@ class CanonResult:
         Original nodes in canonical order: ``labeling[i]`` is the node placed
         at canonical position ``i``.
     orbits : list[list]
-        Automorphism-group orbits, as groups of original nodes — nodes that
+        Automorphism-group orbits, as groups of original nodes: nodes that
         some automorphism maps onto each other share a group.
     canonical_edges : list[tuple[int, int]]
-        Edges of the canonical form, in canonical-position space (``0..n-1``)
-        — a structural invariant, independent of your node labels.
+        Edges of the canonical form, on canonical positions ``0..n-1``. They
+        do not depend on your node labels.
     group_size1, group_size2 : float, int
         ``|Aut(G)| ~= group_size1 * 10**group_size2``.
     num_generators, num_orbits : int
@@ -212,10 +212,10 @@ def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False
         Multigraph objects are rejected; convert them explicitly to simple
         graphs if edge multiplicities should be discarded.
     nodes : iterable, optional
-        All nodes, in the order you want them considered — only needed to
-        include isolated vertices with no edges, or to fix ordering.
+        All nodes, in the order you want them considered. Only needed to
+        include isolated vertices or to fix the order.
     colors : dict or sequence, optional
-        Vertex coloring (partition). As a dict: ``{node: color}`` — nodes not
+        Vertex coloring (partition). As a dict ``{node: color}``, nodes not
         present get an implicit shared color distinct from any color you
         supplied. As a sequence: one color per node, aligned with the
         resolved node order (see `nodes`). Colors may be numbers, strings,
@@ -265,7 +265,7 @@ def are_isomorphic(edges1, edges2, *, nodes1=None, nodes2=None, directed=False):
     edges1, edges2 : iterable of (node, node) pairs, or graph-like objects
         Multigraph objects are rejected.
     nodes1, nodes2 : iterable, optional
-        Full node sets — only needed for isolated vertices, or explicit order.
+        Full node sets, only needed for isolated vertices or an explicit order.
     directed : bool, optional
         Overridden per-graph if that graph is a graph-like object exposing
         ``.is_directed()``.
@@ -317,7 +317,7 @@ def automorphism_group_order(edges, *, nodes=None, colors=None, directed=False):
     Exact order of the automorphism group, as a Python ``int``.
 
     Takes the same graph, ``nodes``, ``colors`` and ``directed`` arguments as
-    `canonize`; with colors, only colour-preserving automorphisms count.
+    `canonize`; with colors, only color-preserving automorphisms count.
     Returns ``None`` if the order exceeds ``2**128 - 1``; `canonize` still
     reports the estimate ``group_size1 * 10**group_size2``.
 

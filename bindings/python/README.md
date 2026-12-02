@@ -13,8 +13,8 @@ pip install canonaut
 
 ## Usage
 
-Nodes can be any hashable value — ints, strings, tuples, whatever you already
-have. No need to relabel your graph to `0..n-1` first.
+Nodes can be any hashable value, such as ints, strings or tuples, so there is
+no need to relabel a graph to `0..n-1` first.
 
 ```python
 import canonaut
@@ -40,13 +40,13 @@ print(r.generators)
 # Orbits, grouped by original node label
 print(r.orbits)               # [['a','b','c','d']] for the 4-cycle
 
-# Isomorphism test — works with different label sets on each side
+# Isomorphism test; the two graphs may use different labels
 canonaut.are_isomorphic(
     [("p","q"),("q","r"),("r","s"),("s","p")],
     [(1,2),(2,3),(3,4),(4,1)],
 )  # True
 
-# Hashable canonical key for deduplication — equal iff the graphs are isomorphic
+# Hashable canonical key: equal if and only if the graphs are isomorphic
 key = r.canonical_bytes()
 
 # networkx graphs work directly (duck-typed, no hard dependency)
@@ -125,7 +125,7 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `labeling` | `list` | Original nodes in canonical order — `labeling[i]` is the node placed at canonical position `i` |
+| `labeling` | `list` | Original nodes in canonical order: `labeling[i]` is the node at canonical position `i` |
 | `orbits` | `list[list]` | Automorphism-group orbits, as groups of original nodes |
 | `canonical_edges` | `list[tuple[int,int]]` | Edges of the canonical form, in canonical-position (`0..n-1`) space |
 | `group_size1`, `group_size2` | `float`, `int` | `\|Aut(G)\| ~= group_size1 * 10**group_size2` |

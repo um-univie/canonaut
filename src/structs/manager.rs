@@ -941,8 +941,8 @@ impl CanonautManager {
     }
 
     /// Like [`canonize_graph`](Self::canonize_graph), but with `colors` passed
-    /// explicitly — these are used instead of, and regardless of, any coloring
-    /// attached to `graph` via [`DenseGraph::set_colors`].  Use this to canonicalize
+    /// explicitly. They replace any coloring attached to `graph` with
+    /// [`DenseGraph::set_colors`].  Use this to canonicalize
     /// the same graph under several different colorings; see
     /// [`canonize_with_colors`](Self::canonize_with_colors).
     pub fn canonize_graph_with_colors(&mut self, graph: &DenseGraph, colors: &[u32]) {
@@ -961,8 +961,8 @@ impl CanonautManager {
     /// each other by any automorphism, and the canonical form respects the coloring.
     /// `colors.len()` must equal the vertex count implied by `graph.len()`.
     ///
-    /// Only this call is colored — the next plain [`canonize`](Self::canonize) call
-    /// goes back to the trivial (uncolored) partition.
+    /// Only this call is colored; the next plain [`canonize`](Self::canonize) call
+    /// uses the trivial (uncolored) partition again.
     ///
     /// # Panics
     ///

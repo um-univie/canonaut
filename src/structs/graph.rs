@@ -1,8 +1,8 @@
 //! Graph representations and adjacency-matrix primitives.
 //!
 //! Two graph formats are provided:
-//! - [`DenseGraph`] — flat bit-matrix, `n × m` `usize` words, MSB-0 bit ordering.
-//! - [`SparseGraph`] — compressed adjacency-list (CSR-style).
+//! - [`DenseGraph`]: a flat bit matrix of `n × m` `usize` words, MSB-0 bit order.
+//! - [`SparseGraph`]: compressed adjacency lists (CSR).
 //!
 //! For most use-cases, [`DenseGraph`] is the right choice.  Build it with
 //! [`DenseGraph::new`] and [`DenseGraph::add_edge`], then pass it directly to
@@ -321,16 +321,16 @@ impl SparseGraph {
 /// For digraphs, construct with [`DenseGraph::new_directed`] instead and add arcs
 /// with [`DenseGraph::add_arc`].  A graph built one way rejects the other kind of
 /// edge at the call site (a single `bool` check, not a hot-path cost) rather than
-/// silently producing a matrix that disagrees with how it's canonicalized —
+/// silently producing a matrix that disagrees with how it's canonicalized.
 /// [`CanonautManager::canonize_graph`](crate::structs::CanonautManager::canonize_graph)
-/// reads this flag and configures the manager's digraph mode to match automatically.
+/// reads this flag and sets the manager's digraph mode to match.
 ///
 /// A vertex coloring can be attached with [`set_colors`](Self::set_colors); when
 /// present, [`canonize_graph`](crate::structs::CanonautManager::canonize_graph) uses
 /// it automatically.  To canonicalize the same graph under a different coloring
 /// per call (rather than one fixed coloring per graph), pass colors explicitly to
 /// [`canonize_graph_with_colors`](crate::structs::CanonautManager::canonize_graph_with_colors)
-/// instead — it ignores whatever is stored on the graph.
+/// instead, which ignores any colors stored on the graph.
 #[derive(Clone, Debug, PartialEq)]
 #[repr(C)]
 pub struct DenseGraph {
@@ -412,8 +412,8 @@ impl DenseGraph {
     ///
     /// # Panics
     ///
-    /// Panics if this graph was constructed via [`new_directed`](Self::new_directed) —
-    /// use [`add_arc`](Self::add_arc) instead.
+    /// Panics if this graph was constructed with [`new_directed`](Self::new_directed);
+    /// use [`add_arc`](Self::add_arc) there.
     pub fn add_edge(&mut self, vertex1: usize, vertex2: usize) {
         assert!(
             !self.directed,
@@ -430,7 +430,7 @@ impl DenseGraph {
     ///
     /// # Panics
     ///
-    /// Panics unless this graph was constructed via [`new_directed`](Self::new_directed) —
+    /// Panics unless this graph was constructed with [`new_directed`](Self::new_directed);
     /// use [`add_edge`](Self::add_edge) for an undirected graph.
     pub fn add_arc(&mut self, source_vertex: usize, target_vertex: usize) {
         assert!(

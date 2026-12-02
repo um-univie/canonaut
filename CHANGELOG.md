@@ -10,150 +10,118 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 #### Graph enumeration
 
-- `enumerate::GraphEnumerator` and the `canonaut-enum` CLI, a port of nauty's
-  `geng`: streaming nonisomorphic simple graphs, inclusive edge/degree bounds,
-  connectedness, count-only mode, graph6 output, and optional canonical
-  labels. Subset-table allocations have a configurable budget; orders are
-  limited to one machine word. Sparse6 is not yet supported. Trees and the
-  restricted classes build their subset lists per node and charge the budget
-  as the lists grow, so they can fail with `TableMemoryLimit` during
-  generation rather than when constructed.
-- Dense requests are generated through complements: when the degree bounds
-  are symmetric under d -> n - 1 - d (including no degree bounds), classes
-  with more than half of the possible edges are emitted as complements of
-  sparser classes, and connected requests generate their dense part as
-  complements of graphs whose complement is connected. Tree requests use a
-  dedicated acyclic-extension path. Timings against C geng are in
-  `docs/performance.md`.
-- Built-in restricted classes: `EnumerateOptions::triangle_free`,
-  `square_free` and `bipartite`, and the CLI's `-t`, `-f` and `-b`. Checked
-  against brute-force filtering through order 8, OEIS counts through order 10
-  and C geng output sets through order 9. Each node lists only the neighbour
-  sets that keep the graph in the class, so the classes perform the same as C
-  geng (`-ut 13`, `-uf 13`, `-ub 13`, `-utf 15`, `-ucb 14`: 1.04–1.10 times as
-  fast).
-- `res/mod` splitting: `EnumerateOptions::res` and `modulus`, the CLI's
-  `res/mod` argument and Python's `res=`/`modulus=`. Parts are disjoint and
-  cover the output, so they can run in parallel; they are not the same parts
-  as C geng's. At order 11 and modulus 8 the largest part is about 1.3 times
-  the smallest.
-- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait: C geng's
-  `PREPRUNE` and `PRUNE` hooks, called on the same graphs in the same order,
-  so hooks may keep per-order state derived from the parent's call (as surge
-  does). Requests otherwise served partly through complements are generated
-  directly when pruned. Checked against C geng's `-t`, `-f`, `-tf` and `-b`
-  output sets.
-- Exhaustive differential suite against C geng 2.8.9: every connectivity
-  flag, degree interval and edge interval through order 7, all degree
-  intervals at order 8, table-budget fallbacks and early-stop prefixes, plus
-  optional heavier tiers.
+- `enumerate::GraphEnumerator` and the `canonaut-enum` command-line tool, a
+  port of nauty's `geng`. They stream one graph per isomorphism class of
+  simple undirected graphs, with inclusive edge and degree bounds,
+  connectedness, counting only, graph6 output and optional canonical labels.
+  Orders are limited to one machine word. Subset tables are checked against
+  a configurable memory budget; trees and the restricted classes allocate as
+  they go, so they can fail with `TableMemoryLimit` during a run rather than
+  at construction. Sparse6 output is not supported.
+- Graphs with more than half of the possible edges are generated as
+  complements of sparser ones, and trees have their own path. Timings
+  against C geng are in `docs/performance.md`.
+- Triangle-free, square-free and bipartite graphs:
+  `EnumerateOptions::triangle_free`, `square_free` and `bipartite`, and the
+  options `-t`, `-f` and `-b`. They perform the same as C geng (1.04–1.10
+  times as fast on `-ut 13`, `-uf 13`, `-ub 13`, `-utf 15` and `-ucb 14`).
+- `res/mod` splitting (`EnumerateOptions::res` and `modulus`, the `res/mod`
+  argument, and `res=`/`modulus=` in Python) divides a request into disjoint
+  parts that can run in parallel. The parts differ from C geng's. At order 11
+  with modulus 8, the largest part is about 1.3 times the smallest.
+- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait provide C
+  geng's `PREPRUNE` and `PRUNE` hooks. They are called on the same graphs in
+  the same order as in C, so a hook can keep state from one order to the next.
+- Tests against C geng 2.8.9: complete output sets for every connectivity
+  flag, degree interval and edge interval through order 7, every degree
+  interval at order 8, the restricted classes through order 9, small table
+  budgets and early stops, with heavier tiers behind `--include-ignored`.
 
 #### Sparse graphs
 
-- Native sparse nauty 2.8.9 backend with `SparseCanonautManager`, sparse graph
-  constructors, coloring, directed graphs and loops, automorphism callbacks,
-  optional Schreier pruning, and reusable O(n + e) graph storage. The dense
-  API is unchanged; sparse canonical representatives can differ from dense.
-- `ValidatedSparseGraph` with `canonize_validated`,
-  `canonize_validated_with_colors` and `canonize_validated_with_generators`
-  on `SparseCanonautManager`: check and pack a graph once for repeated
-  searches, as `ValidatedGraph` does for dense input.
-- Sparse refinement handles only the vertices a splitter reaches, keeping
-  each vertex's position and each cell's end, instead of walking every hit
-  cell as nausparse does. Partitions, codes and search trees are still
-  nausparse's, so canonical graphs and node counts match C. Cell indices,
-  hit counts and per-cell tallies are stamped per call or splitter, the
-  per-vertex and per-cell fields refinement reads together are interleaved,
-  positions are refreshed only when a move needs them, and target-cell
-  selection reuses the cell index refinement has just built. Neighbours are
-  stored as `u32` (row offsets stay `usize`, so the edge count is not
-  limited), and `SparseCanonautManager::canonical_graph()` writes the
-  sorted canonical graph only when asked for. After an individualization
-  the cell index is patched from the previous partition while many
-  vertices share cells, and rebuilt otherwise.
-- Sparse performance against C sparsenauty on the same input, with the graph
-  validated once and both built for the same target, in hardware cycles on
-  four x86-64 CPUs (Sandy Bridge, Broadwell, Cascade Lake, Zen 2). For a
-  baseline x86-64 build, as in plain `cargo build` and the Python wheels,
-  large random graphs and digraphs are faster than C (random degree 3 at
-  10,000 vertices: 1.77–3.26×; random digraphs at 1,000 vertices:
-  1.61–1.82×). Small, highly symmetric graphs perform the same as C or
-  slightly faster (cycles 0.90–1.28×, CFI 0.99–1.17×, Paley 401
-  1.10–1.48×, Hadamard of order 16 0.97–1.03×). No benchmark graph is
-  slower. Here speedups within 10% count as the same performance and only
-  1.5× or more as faster. Measurements are in `docs/performance.md`.
-- Sparse C-reference comparisons, relabeling and generator checks, malformed
-  CSR tests, allocation regression checks, and a 100,000-vertex storage test.
-  A larger differential tier covers random graphs and digraphs with loops up
-  to 1,000 vertices, cycles, grids, Paley, Hadamard and CFI graphs.
-- A `sparse` benchmark group comparing against C `sparsenauty` on identical
-  CSR input. Search trees match C's node for node; per-call validation is
-  linear, and automorphism checks use marks as C does. Measurements are in
-  `docs/performance.md`.
+- `SparseCanonautManager`, a port of nauty 2.8.9's sparse backend, with
+  colors, digraphs, loops, automorphism callbacks and optional Schreier
+  pruning. Graphs take O(n + e) space and buffers are reused across calls.
+  Sparse and dense canonical forms of the same graph can differ.
+- `ValidatedSparseGraph`, with `canonize_validated`,
+  `canonize_validated_with_colors` and `canonize_validated_with_generators`:
+  check and pack a graph once for repeated searches, as `ValidatedGraph`
+  does for dense input.
+- `SparseCanonautManager::canonical_graph()` builds the canonical graph only
+  when it is asked for.
+- Sparse refinement only touches the vertices a splitter reaches, where
+  nausparse walks every cell it hits. Partitions, search trees and canonical
+  graphs are the same as C's. Against C sparsenauty, with the graph
+  validated once, large random graphs and digraphs are faster (random degree
+  3 at 10,000 vertices: 1.77–3.26×; random digraphs at 1,000 vertices:
+  1.61–1.82×) and small symmetric graphs perform the same or slightly faster
+  (cycles 0.90–1.28×, CFI 0.99–1.17×, Paley 401 1.10–1.48×, Hadamard of
+  order 16 0.97–1.03×). No benchmark graph is slower. These are baseline
+  x86-64 builds on four CPUs; within 10% counts as the same performance and
+  1.5× or more as faster. Details are in `docs/performance.md`.
+- Tests against C sparsenauty, including a heavier tier of random graphs and
+  digraphs with loops up to 1,000 vertices; relabeling, generator, malformed
+  input and allocation tests; and a 100,000-vertex storage test.
+- A `sparse` benchmark group comparing with C sparsenauty on the same input.
 
 #### Groups and canonicalization API
 
-- `group` module: `PermutationGroup` builds a stabilizer chain from
-  generators (deterministic Schreier–Sims) and reports the exact order,
-  membership, and every element without storing them; it stands in for
-  nauty's `naugroup`. `CanonautManager::automorphism_group` and
-  `automorphism_group_of_graph` return the full (optionally colour-preserving)
-  automorphism group. Checked by brute force on every graph up to order 6.
+- `group::PermutationGroup` builds a stabilizer chain from generators
+  (deterministic Schreier–Sims) and gives the exact order, membership and
+  every element without storing them, in place of nauty's `naugroup`.
+  `CanonautManager::automorphism_group` and `automorphism_group_of_graph`
+  return the full automorphism group, optionally color-preserving. Checked
+  by brute force on every graph up to order 6.
 - `canonize_graph_with_generators` and `canonize_validated_with_generators`
   on `CanonautManager`, and `canonize_graph_with_generators` on
-  `SparseCanonautManager`: pass each automorphism generator to an `FnMut`
-  closure, so callers can collect generators without global state. The
-  closure sees the same permutations as `with_automorphism_callback`; calls
-  without a closure compile to the same search as before.
-- `CanonautManager::canonical_key` and `is_isomorphic`: a hashable
-  `CanonicalKey` combining canonical adjacency, canonical colours and
-  directedness, and an isomorphism test with early rejection on order, edge
-  count and colour multiset.
-- `ValidatedGraph::try_new` and `GraphError`: validate raw adjacency without
+  `SparseCanonautManager`, pass each generator to a closure, so callers can
+  collect generators without global state. Calls without a closure compile
+  to the same search as before.
+- `CanonautManager::canonical_key` returns a hashable `CanonicalKey` of
+  canonical adjacency, canonical colors and directedness, and
+  `is_isomorphic` tests two graphs, rejecting early on order, edge count and
+  color multiset.
+- `ValidatedGraph::try_new` and `GraphError` validate raw adjacency without
   panicking. `ValidatedGraph::new` and the `canonize` entry points panic with
   the same messages as before.
 
 #### graph6
 
-- `graph6::write_graph6`, and `EnumeratedGraph::write_graph6` without
-  allocation.
-- `graph6::Graph6Reader`: stream graphs from any `BufRead`, one reusable line
-  buffer, with line numbers on invalid records (`Graph6ReadError`).
+- `graph6::write_graph6`, and `EnumeratedGraph::write_graph6`, which does not
+  allocate.
+- `graph6::Graph6Reader` reads graphs one at a time from any `BufRead` and
+  reports invalid records with their line number (`Graph6ReadError`).
 
 #### Python
 
-- `canonaut.enumerate_graphs` (a streaming iterator generating on a background
-  thread without the GIL), `count_graphs`, exact `automorphism_group_order`,
-  `from_graph6` and `to_graph6`, plus type stubs (`py.typed`).
+- `canonaut.enumerate_graphs`, an iterator that runs on a background thread
+  without holding the GIL, and `count_graphs`; exact
+  `automorphism_group_order`; `from_graph6` and `to_graph6`; type stubs
+  (`py.typed`).
 
 ### Changed
 
-- Dense refinement is faster in builds for baseline x86-64, which cannot
-  assume POPCNT and so count bits in software. It checks for POPCNT once at
-  run time (std's cached `is_x86_feature_detected!`) and then runs a copy
-  compiled with it. Without POPCNT it skips empty intersections before
-  counting, as nauty does. Builds that already enable POPCNT, and other
-  architectures, compile as before. On seven x86 CPUs (Sandy Bridge to
-  Cascade Lake, Zen 2), a baseline build now refines as fast as an
-  x86-64-v2 one. Speedups over C: Paley 401 goes from 1.38–2.31× to
-  1.83–3.07× (faster), the CFI graph over 10 vertices from 0.96–1.17× to
-  1.07–1.22× (the same performance or slightly faster).
-- The search's vertex-invariant hook, unused by the dense manager, is now
-  complete: it refines again after an invariant splits cells, receives the
-  target-cell position, and sorts without allocating. Sparse digraphs require
-  it; the dense search is specialised without it.
-- Depend on `rand` without default features: only the seeded `SmallRng`
-  behind `generators::generate_random_graph` is used, so `getrandom` and
-  `rand_chacha` are no longer pulled in. Generated graphs are unchanged.
+- Dense refinement is faster in builds for baseline x86-64, such as the
+  Python wheels, which cannot assume the POPCNT instruction. It checks for
+  POPCNT once at run time and then uses a copy compiled with it; without
+  POPCNT it skips empty words before counting bits, as nauty does. Other
+  builds are unchanged. On seven x86 CPUs a baseline build now refines as
+  fast as an x86-64-v2 build: the speedup over C on Paley 401 goes from
+  1.38–2.31× to 1.83–3.07×, and on the CFI graph over 10 vertices from
+  0.96–1.17× to 1.07–1.22×.
+- The search's vertex-invariant hook, used by sparse digraphs, now refines
+  again after an invariant splits cells and sorts without allocating. The
+  dense search does not use it.
+- `rand` is used without default features, so `getrandom` and
+  `rand_chacha` are no longer dependencies. Generated graphs are unchanged.
 - `docs/performance.md` summarizes timings against C nauty, sparsenauty and
-  geng, and the checks against C. It replaces the review notes in `repro/`,
-  which now holds only the paper's reproduction scripts and data and is no
-  longer part of the published crate.
-- The measurement binaries `memcheck` and `profile` require the new
-  `dev-tools` feature, so `cargo install canonaut` installs only
-  `canonaut-enum`.
+  geng and the checks against C. It replaces the review notes in `repro/`,
+  which now holds only the paper's scripts and data and is no longer part of
+  the published crate.
+- The measurement binaries `memcheck` and `profile` need the new `dev-tools`
+  feature, so `cargo install canonaut` installs only `canonaut-enum`.
 - CI checks formatting, the wasm32 build, and the dense, sparse and
-  enumeration suites against a pinned C nauty 2.8.9.
+  enumeration tests against a pinned C nauty 2.8.9.
 
 ### Deprecated
 
@@ -163,14 +131,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A `CanonautManager` built with `with_digraph` searched raw adjacency
-  (`canonize`, `canonize_with_colors`, the validated variants) as undirected
-  after any `DenseGraph` call on an undirected graph, which overwrote the
-  builder's setting. It could then report non-automorphisms of a digraph.
-  Each entry point now sets the mode itself.
+- A `CanonautManager` built with `with_digraph` treated raw adjacency
+  (`canonize`, `canonize_with_colors` and the validated variants) as
+  undirected after any call with an undirected `DenseGraph`, and could then
+  report non-automorphisms of a digraph. Each entry point now sets the mode
+  itself.
 - `CanonautManager`, `SparseCanonautManager` and `GraphEnumerator` are `Send`
-  and `Sync`. An unused raw-pointer option field inherited from nauty's
-  `extra_options` prevented moving them to another thread.
+  and `Sync`. An unused raw-pointer field inherited from nauty's
+  `extra_options` had prevented moving them to another thread.
 - The exported `fprintf!` and `fflush!` macros referred to a module that does
   not exist and failed to expand.
 

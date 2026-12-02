@@ -158,7 +158,7 @@ macro_rules! fflush {
     };
 }
 
-/// One input source on the stack — `Stdin` or a `File`, behind one `BufRead` trait object.
+/// One input source on the stack: `Stdin` or a `File`, behind one `BufRead` trait object.
 #[deprecated(
     since = "1.2.0",
     note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"

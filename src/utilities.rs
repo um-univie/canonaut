@@ -10,9 +10,9 @@ const WORD_SHIFT: u32 = WORD_SIZE.trailing_zeros();
 /// compressed).  Returns the number of distinct orbits.
 ///
 /// # Arguments
-/// * `orbits` — orbit partition array; `orbits[v]` is the parent of `v`.
-/// * `permutation` — a permutation; elements `i` and `permutation[i]` are merged into one orbit.
-/// * `vertex_count` — number of elements; both slices must be at least `vertex_count` long.
+/// * `orbits`: orbit partition array; `orbits[v]` is the parent of `v`.
+/// * `permutation`: a permutation; elements `i` and `permutation[i]` are merged into one orbit.
+/// * `vertex_count`: number of elements; both slices must be at least `vertex_count` long.
 #[inline]
 pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count: u32) -> u32 {
     if vertex_count == 0
@@ -68,9 +68,9 @@ pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count
 /// This is the safe Rust equivalent of nauty's `nextelement` macro.
 ///
 /// # Arguments
-/// * `bitset` — slice of `usize` words, MSB-0 encoded.
-/// * `words_per_vertex` — number of words to scan; must be `≤ bitset.len()`.
-/// * `position` — last returned position, or `-1` for the first call.
+/// * `bitset`: slice of `usize` words, MSB-0 encoded.
+/// * `words_per_vertex`: number of words to scan; must be `≤ bitset.len()`.
+/// * `position`: last returned position, or `-1` for the first call.
 pub fn next_element(bitset: &[usize], words_per_vertex: u32, position: i32) -> Option<i32> {
     if words_per_vertex == 0 || bitset.len() < words_per_vertex as usize {
         return None;
