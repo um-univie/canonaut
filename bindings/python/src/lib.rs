@@ -1,10 +1,16 @@
 use std::cell::RefCell;
 
+use std::ops::ControlFlow;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
 use canonaut::{
-    structs::{BitSetOpsMSB0, CanonautManager},
+    enumerate::{EnumerateOptions, GraphEnumerator},
+    graph6::{parse_graph6, write_graph6},
+    structs::{BitSetOpsMSB0, CanonautManager, DenseGraph},
     utilities::words_needed,
 };
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -271,6 +277,338 @@ fn are_isomorphic(
 }
 
 // ---------------------------------------------------------------------------
+// Exact automorphism group order
+// ---------------------------------------------------------------------------
+
+/// Exact order of the automorphism group.
+///
+/// Parameters
+/// ----------
+/// n : int
+/// edges : list[tuple[int, int]]
+/// directed : bool, optional
+/// colors : list[int], optional
+///     Only colour-preserving automorphisms are counted.
+///
+/// Returns
+/// -------
+/// int or None
+///     ``None`` if the order exceeds ``2**128 - 1``; use the estimate
+///     ``group_size1 * 10**group_size2`` from `canonize` instead.
+#[pyfunction]
+#[pyo3(signature = (n, edges, *, directed=false, colors=None))]
+fn automorphism_group_order(
+    n: usize,
+    edges: Vec<(usize, usize)>,
+    directed: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<Option<u128>> {
+    if let Some(colors) = colors.as_ref().filter(|colors| colors.len() != n) {
+        return Err(PyValueError::new_err(format!(
+            "colors has length {} but n={n}",
+            colors.len()
+        )));
+    }
+    let adj = build_adjacency(n, &edges, directed)?;
+    let mut mgr = CanonautManager::new(n);
+    if directed || edges.iter().any(|&(u, v)| u == v) {
+        mgr = mgr.with_digraph();
+    }
+    Ok(mgr.automorphism_group(&adj, colors.as_deref()).order())
+}
+
+// ---------------------------------------------------------------------------
+// graph6
+// ---------------------------------------------------------------------------
+
+type OrderAndEdges = (usize, Vec<(usize, usize)>);
+
+fn dense_edges(graph: &DenseGraph) -> Vec<(usize, usize)> {
+    let n = graph.number_of_vertices();
+    let mut edges = Vec::new();
+    for v in 0..n {
+        for w in v + 1..n {
+            if graph.has_edge(v, w) {
+                edges.push((v, w));
+            }
+        }
+    }
+    edges
+}
+
+/// Parse graph6 records, one per line; blank lines are skipped.
+///
+/// Returns
+/// -------
+/// list[tuple[int, list[tuple[int, int]]]]
+///     ``(n, edges)`` for each graph, with ``u < v`` in each edge.
+#[pyfunction]
+fn parse_graph6_lines(data: &[u8]) -> PyResult<Vec<OrderAndEdges>> {
+    data.split(|&byte| byte == b'\n')
+        .enumerate()
+        .filter(|(_, line)| !line.is_empty() && *line != b"\r")
+        .map(|(index, line)| {
+            let graph = parse_graph6(line).map_err(|error| {
+                PyValueError::new_err(format!("graph6 line {}: {error}", index + 1))
+            })?;
+            Ok((graph.number_of_vertices(), dense_edges(&graph)))
+        })
+        .collect()
+}
+
+/// Encode a simple undirected graph as one graph6 record (with newline).
+#[pyfunction]
+fn to_graph6<'py>(
+    py: Python<'py>,
+    n: usize,
+    edges: Vec<(usize, usize)>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if let Some(&(u, v)) = edges.iter().find(|&&(u, v)| u >= n || v >= n) {
+        return Err(PyValueError::new_err(format!(
+            "edge ({u}, {v}) has a vertex outside 0..{n}"
+        )));
+    }
+    if edges.iter().any(|&(u, v)| u == v) {
+        return Err(PyValueError::new_err("graph6 cannot encode loops"));
+    }
+    let mut graph = DenseGraph::new(n);
+    for &(u, v) in &edges {
+        graph.add_edge(u, v);
+    }
+    let mut out = Vec::new();
+    write_graph6(&graph, &mut out).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(PyBytes::new(py, &out))
+}
+
+// ---------------------------------------------------------------------------
+// Graph enumeration
+// ---------------------------------------------------------------------------
+
+enum Item {
+    Graph(Vec<usize>),
+    Failed(String),
+}
+
+/// Iterator over generated graphs. Generation runs on a background thread a
+/// bounded number of graphs ahead; dropping the iterator stops it.
+#[pyclass]
+struct GraphIter {
+    // pyclass requires Sync. Threads sharing the iterator take turns on the
+    // lock, which is waited for with the GIL released; `None` once finished.
+    receiver: Mutex<Option<Receiver<Item>>>,
+    graph6: bool,
+}
+
+#[pymethods]
+impl GraphIter {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    // `&self`: a `&mut self` borrow would be held while the GIL is released,
+    // so a second thread's call would fail with "Already borrowed".
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyObject>> {
+        let received = py.allow_threads(|| {
+            let mut guard = self
+                .receiver
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let item = guard.as_ref().and_then(|receiver| receiver.recv().ok());
+            if !matches!(item, Some(Item::Graph(_))) {
+                *guard = None;
+            }
+            item
+        });
+        match received {
+            Some(Item::Graph(rows)) => {
+                let n = rows.len();
+                if self.graph6 {
+                    let mut graph = DenseGraph::new(n);
+                    for (v, &row) in rows.iter().enumerate() {
+                        let mut rest = row;
+                        while rest != 0 {
+                            let w = rest.leading_zeros() as usize;
+                            if v < w {
+                                graph.add_edge(v, w);
+                            }
+                            rest &= !(1usize << (usize::BITS as usize - 1 - w));
+                        }
+                    }
+                    let mut out = Vec::new();
+                    write_graph6(&graph, &mut out)
+                        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                    out.pop(); // newline
+                    Ok(Some(PyBytes::new(py, &out).into_any().unbind()))
+                } else {
+                    let mut edges = Vec::new();
+                    for (v, &row) in rows.iter().enumerate() {
+                        let mut rest = row;
+                        while rest != 0 {
+                            let w = rest.leading_zeros() as usize;
+                            if v < w {
+                                edges.push((v, w));
+                            }
+                            rest &= !(1usize << (usize::BITS as usize - 1 - w));
+                        }
+                    }
+                    Ok(Some(edges.into_pyobject(py)?.into_any().unbind()))
+                }
+            }
+            Some(Item::Failed(message)) => Err(PyRuntimeError::new_err(message)),
+            None => Ok(None),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enumerate_options(
+    n: usize,
+    connected: bool,
+    min_edges: usize,
+    max_edges: Option<usize>,
+    min_degree: usize,
+    max_degree: Option<usize>,
+    triangle_free: bool,
+    square_free: bool,
+    bipartite: bool,
+    canonical: bool,
+    (res, modulus): (u64, u64),
+) -> PyResult<GraphEnumerator> {
+    let mut options = EnumerateOptions::new(n);
+    options.connected = connected;
+    options.min_edges = min_edges;
+    options.max_edges = max_edges;
+    options.min_degree = min_degree;
+    options.max_degree = max_degree;
+    options.triangle_free = triangle_free;
+    options.square_free = square_free;
+    options.bipartite = bipartite;
+    options.canonical = canonical;
+    options.res = res;
+    options.modulus = modulus;
+    GraphEnumerator::new(options).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// One representative of each isomorphism class of simple undirected graphs
+/// on `n` vertices (ported from nauty's geng). Bounds are inclusive.
+///
+/// Yields each graph as a list of edges ``(u, v)`` with ``u < v``, or as
+/// graph6 bytes without a newline when ``graph6=True``. Generation runs ahead
+/// on a background thread, releasing the GIL; stop early by dropping the
+/// iterator.
+///
+/// >>> import canonaut
+/// >>> sum(1 for _ in canonaut.raw.enumerate_graphs(5, connected=True))
+/// 21
+#[pyfunction]
+#[pyo3(signature = (n, *, connected=false, min_edges=0, max_edges=None, min_degree=0,
+    max_degree=None, triangle_free=false, square_free=false, bipartite=false,
+    canonical=false, graph6=false, res=0, modulus=1))]
+#[allow(clippy::too_many_arguments)]
+fn enumerate_graphs(
+    n: usize,
+    connected: bool,
+    min_edges: usize,
+    max_edges: Option<usize>,
+    min_degree: usize,
+    max_degree: Option<usize>,
+    triangle_free: bool,
+    square_free: bool,
+    bipartite: bool,
+    canonical: bool,
+    graph6: bool,
+    res: u64,
+    modulus: u64,
+) -> PyResult<GraphIter> {
+    let mut generator = enumerate_options(
+        n,
+        connected,
+        min_edges,
+        max_edges,
+        min_degree,
+        max_degree,
+        triangle_free,
+        square_free,
+        bipartite,
+        canonical,
+        (res, modulus),
+    )?;
+    let (sender, receiver): (SyncSender<Item>, _) = sync_channel(1024);
+    std::thread::spawn(move || {
+        // A panic would otherwise drop the sender, which the iterator cannot
+        // tell apart from the end of the output.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            generator.generate(
+                |graph| match sender.send(Item::Graph(graph.adjacency().to_vec())) {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(_) => ControlFlow::Break(()),
+                },
+            )
+        }));
+        let failure = match result {
+            Ok(Ok(_)) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(panic) => {
+                let detail = panic
+                    .downcast_ref::<&str>()
+                    .map(|message| message.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                format!("graph enumeration panicked: {detail}")
+            }
+        };
+        let _ = sender.send(Item::Failed(failure));
+    });
+    Ok(GraphIter {
+        receiver: Mutex::new(Some(receiver)),
+        graph6,
+    })
+}
+
+/// Count the enumerated graphs without building them in Python.
+///
+/// Returns
+/// -------
+/// tuple[int, list[int]]
+///     The total and the number of graphs with each edge count.
+#[pyfunction]
+#[pyo3(signature = (n, *, connected=false, min_edges=0, max_edges=None, min_degree=0,
+    max_degree=None, triangle_free=false, square_free=false, bipartite=false, res=0, modulus=1))]
+#[allow(clippy::too_many_arguments)]
+fn count_graphs(
+    py: Python<'_>,
+    n: usize,
+    connected: bool,
+    min_edges: usize,
+    max_edges: Option<usize>,
+    min_degree: usize,
+    max_degree: Option<usize>,
+    triangle_free: bool,
+    square_free: bool,
+    bipartite: bool,
+    res: u64,
+    modulus: u64,
+) -> PyResult<(u64, Vec<u64>)> {
+    let mut generator = enumerate_options(
+        n,
+        connected,
+        min_edges,
+        max_edges,
+        min_degree,
+        max_degree,
+        triangle_free,
+        square_free,
+        bipartite,
+        false,
+        (res, modulus),
+    )?;
+    let stats = py
+        .allow_threads(|| generator.count())
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok((stats.graphs, stats.by_edges))
+}
+
+// ---------------------------------------------------------------------------
 // Module
 // ---------------------------------------------------------------------------
 
@@ -279,5 +617,11 @@ fn _canonaut(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CanonResult>()?;
     m.add_function(wrap_pyfunction!(canonize, m)?)?;
     m.add_function(wrap_pyfunction!(are_isomorphic, m)?)?;
+    m.add_class::<GraphIter>()?;
+    m.add_function(wrap_pyfunction!(enumerate_graphs, m)?)?;
+    m.add_function(wrap_pyfunction!(count_graphs, m)?)?;
+    m.add_function(wrap_pyfunction!(automorphism_group_order, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_graph6_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(to_graph6, m)?)?;
     Ok(())
 }

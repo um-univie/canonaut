@@ -67,3 +67,60 @@ void c_nauty_reference(
     *group_size1 = stats.grpsize1;
     *group_size2 = stats.grpsize2;
 }
+
+#include <nausparse.h>
+
+/* Sparse oracle: input is dense only at the test boundary. Canonical output
+ * is converted back to a matrix for comparison, never compared to dense nauty's
+ * (potentially different) representative. No C dependency in normal builds. */
+void c_nauty_sparse_reference(
+    graph *g, int *lab, int *ptn, int *orbits, graph *canong,
+    int m, int n, int directed, int colored,
+    double *group_size1, int *group_size2
+) {
+    DEFAULTOPTIONS_SPARSEGRAPH(opts);
+    SG_DECL(sg);
+    SG_DECL(canon);
+    statsblk stats;
+    opts.getcanon = TRUE;
+    opts.digraph = directed;
+    opts.defaultptn = !colored;
+    if (directed) {
+        opts.invarproc = adjacencies_sg;
+        opts.maxinvarlevel = 999;
+        opts.tc_level = 0;
+    }
+    nauty_to_sg(g, &sg, m, n);
+    sparsenauty(&sg, lab, ptn, orbits, &opts, &stats, &canon);
+    sg_to_nauty(&canon, canong, m, &m);
+    *group_size1 = stats.grpsize1;
+    *group_size2 = stats.grpsize2;
+    SG_FREE(sg);
+    SG_FREE(canon);
+}
+
+/*
+ * Sparse benchmark: wraps caller-owned CSR arrays without copying them, and
+ * reuses one canonical output graph across calls, as SparseCanonautManager
+ * reuses its buffers. Single-threaded use only.
+ */
+void c_nauty_sparse_canonize(
+    size_t *v, int *d, int *e, int n, size_t nde,
+    int *lab, int *ptn, int *orbits
+) {
+    static SG_DECL(canon);
+    DEFAULTOPTIONS_SPARSEGRAPH(opts);
+    opts.getcanon = TRUE;
+    statsblk stats;
+    sparsegraph sg;
+    SG_INIT(sg);
+    sg.nv = n;
+    sg.nde = nde;
+    sg.v = v;
+    sg.vlen = n;
+    sg.d = d;
+    sg.dlen = n;
+    sg.e = e;
+    sg.elen = nde;
+    sparsenauty(&sg, lab, ptn, orbits, &opts, &stats, &canon);
+}

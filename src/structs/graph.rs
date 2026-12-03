@@ -1,15 +1,15 @@
 //! Graph representations and adjacency-matrix primitives.
 //!
 //! Two graph formats are provided:
-//! - [`DenseGraph`] — flat bit-matrix, `n × m` `usize` words, MSB-0 bit ordering.
-//! - [`SparseGraph`] — compressed adjacency-list (CSR-style).
+//! - [`DenseGraph`]: a flat bit matrix of `n × m` `usize` words, MSB-0 bit order.
+//! - [`SparseGraph`]: compressed adjacency lists (CSR).
 //!
 //! For most use-cases, [`DenseGraph`] is the right choice.  Build it with
 //! [`DenseGraph::new`] and [`DenseGraph::add_edge`], then pass it directly to
 //! [`CanonautManager::canonize_graph`](crate::structs::CanonautManager::canonize_graph).
 
-use crate::structs::BitSetOpsMSB0;
 use crate::bit_ops::{W, WMASK};
+use crate::structs::BitSetOpsMSB0;
 use crate::utilities::words_needed;
 
 /// An immutable adjacency slice with validated dimensions and zero padding.
@@ -44,12 +44,37 @@ pub struct ValidatedGraph<'a> {
     pub(crate) words_per_vertex: usize,
 }
 
+/// Why raw adjacency was rejected by [`ValidatedGraph::try_new`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GraphError {
+    /// The slice length is not `n * ceil(n / usize::BITS)` for any `n`.
+    InvalidLength,
+    /// The order exceeds the largest order the search supports.
+    OrderTooLarge,
+    /// A bit outside `0..n` is set in some adjacency row.
+    NonzeroPadding,
+}
+
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLength => "graph slice length does not correspond to a valid (n, m) pair",
+            Self::OrderTooLarge => "graph order exceeds the supported limit",
+            Self::NonzeroPadding => "graph padding bits must be zero",
+        })
+    }
+}
+
+impl std::error::Error for GraphError {}
+
 impl<'a> ValidatedGraph<'a> {
     /// Borrows a flat MSB-0 adjacency matrix without copying it.
     ///
     /// # Panics
     /// Panics if the length is not `n * ceil(n / usize::BITS)` for a supported order,
-    /// or if a padding bit outside `0..n` is set.
+    /// or if a padding bit outside `0..n` is set. [`try_new`](Self::try_new)
+    /// returns these conditions as errors instead.
     #[inline]
     pub fn new(adjacency: &'a [usize]) -> Self {
         let len = adjacency.len();
@@ -65,42 +90,106 @@ impl<'a> ValidatedGraph<'a> {
     #[inline(never)]
     fn infer_order(adjacency: &'a [usize]) -> Self {
         let len = adjacency.len();
-        // n*m is strictly increasing, with m = ceil(n/W).
-        let words = ((len - 1) / W).isqrt() + 1;
-        let vertices = len / words;
-        assert!(len % words == 0 && words_needed(vertices) == words,
-            "graph slice length does not correspond to a valid (n, m) pair");
+        let (vertices, valid) = Self::order_for_length(len);
+        assert!(
+            valid,
+            "graph slice length does not correspond to a valid (n, m) pair"
+        );
         Self::with_order(adjacency, vertices)
     }
 
+    /// n*m is strictly increasing, with m = ceil(n/W); `len > W`.
+    #[inline]
+    fn order_for_length(len: usize) -> (usize, bool) {
+        let words = ((len - 1) / W).isqrt() + 1;
+        let vertices = len / words;
+        (
+            vertices,
+            len % words == 0 && words_needed(vertices) == words,
+        )
+    }
+
     pub(crate) fn with_order(adjacency: &'a [usize], vertices: usize) -> Self {
-        assert!(vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
-            "graph order exceeds the supported limit");
+        assert!(
+            vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
+            "graph order exceeds the supported limit"
+        );
         let words = words_needed(vertices);
-        assert_eq!(adjacency.len(), vertices * words,
-            "graph slice length does not match the vertex count");
-        let used = vertices % W;
-        if used != 0 {
-            // Reduce first, then test once: the single-word case vectorizes.
-            // Multiword graphs only need the last word of each adjacency row.
-            let last_words = if words == 1 {
-                adjacency.iter().fold(0, |bits, &word| bits | word)
-            } else {
-                adjacency.chunks_exact(words).fold(0, |bits, row| bits | row[words - 1])
-            };
-            assert_eq!(last_words & (usize::MAX >> used), 0,
-                "graph padding bits must be zero");
+        assert_eq!(
+            adjacency.len(),
+            vertices * words,
+            "graph slice length does not match the vertex count"
+        );
+        assert!(
+            Self::padding_is_zero(adjacency, vertices, words),
+            "graph padding bits must be zero"
+        );
+        Self {
+            adjacency,
+            number_of_vertices: vertices,
+            words_per_vertex: words,
         }
-        Self { adjacency, number_of_vertices: vertices, words_per_vertex: words }
+    }
+
+    #[inline]
+    fn padding_is_zero(adjacency: &[usize], vertices: usize, words: usize) -> bool {
+        let used = vertices % W;
+        if used == 0 {
+            return true;
+        }
+        // Reduce first, then test once: the single-word case vectorizes.
+        // Multiword graphs only need the last word of each adjacency row.
+        let last_words = if words == 1 {
+            adjacency.iter().fold(0, |bits, &word| bits | word)
+        } else {
+            adjacency
+                .chunks_exact(words)
+                .fold(0, |bits, row| bits | row[words - 1])
+        };
+        last_words & (usize::MAX >> used) == 0
+    }
+
+    /// Like [`new`](Self::new), but reports invalid input as a [`GraphError`].
+    ///
+    /// ```
+    /// use canonaut::structs::{GraphError, ValidatedGraph};
+    /// assert!(ValidatedGraph::try_new(&[0, 0]).is_ok());
+    /// // No order n has n * ceil(n / usize::BITS) == 65.
+    /// assert_eq!(ValidatedGraph::try_new(&[0; 65]).unwrap_err(), GraphError::InvalidLength);
+    /// assert_eq!(ValidatedGraph::try_new(&[1, 0]).unwrap_err(), GraphError::NonzeroPadding);
+    /// ```
+    pub fn try_new(adjacency: &'a [usize]) -> Result<Self, GraphError> {
+        let len = adjacency.len();
+        let vertices = if len <= W {
+            len
+        } else {
+            match Self::order_for_length(len) {
+                (vertices, true) => vertices,
+                _ => return Err(GraphError::InvalidLength),
+            }
+        };
+        if vertices > (crate::consts::ALGORITHM_INFINITY - 2) as usize {
+            return Err(GraphError::OrderTooLarge);
+        }
+        let words = words_needed(vertices);
+        if !Self::padding_is_zero(adjacency, vertices, words) {
+            return Err(GraphError::NonzeroPadding);
+        }
+        Ok(Self {
+            adjacency,
+            number_of_vertices: vertices,
+            words_per_vertex: words,
+        })
     }
 }
 
 /// Sparse graph in CSR (compressed-sparse-row) style.
 ///
 /// Suitable for large, low-density graphs where the dense bit-matrix would
-/// waste significant memory.  The sparse-graph code paths in the core algorithm
-/// are currently incomplete; prefer [`DenseGraph`] for production use.
-#[derive(Clone, Default)]
+/// waste significant memory. Pass to [`super::SparseCanonautManager`].
+/// Directedness and coloring are configured on the manager, not stored here.
+/// Public CSR fields are validated by the manager before every search.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct SparseGraph {
     /// Number of directed edge slots (undirected loops counted once).
@@ -119,16 +208,93 @@ pub struct SparseGraph {
 }
 
 impl SparseGraph {
+    /// An edgeless graph. Offsets for isolated vertices are unused.
+    pub fn new(number_of_vertices: usize) -> Self {
+        assert!(
+            number_of_vertices <= (crate::consts::ALGORITHM_INFINITY - 2) as usize,
+            "graph order exceeds the supported limit"
+        );
+        Self {
+            number_of_vertices: number_of_vertices as u32,
+            edge_indices: vec![0; number_of_vertices],
+            vertex_out_degrees: vec![0; number_of_vertices],
+            ..Self::default()
+        }
+    }
+
+    /// Builds an undirected graph in O(n + e) space. Duplicate edges are
+    /// coalesced, and loops contribute one adjacency entry.
+    /// Panics if an endpoint is outside `0..number_of_vertices`.
+    pub fn from_edges(number_of_vertices: usize, edges: &[(usize, usize)]) -> Self {
+        Self::from_pairs(number_of_vertices, edges, false)
+    }
+
+    /// Builds a directed graph. Use a manager configured with `with_digraph()`.
+    /// Duplicate arcs are coalesced. Panics on an out-of-range endpoint.
+    pub fn from_arcs(number_of_vertices: usize, arcs: &[(usize, usize)]) -> Self {
+        Self::from_pairs(number_of_vertices, arcs, true)
+    }
+
+    fn from_pairs(n: usize, pairs: &[(usize, usize)], directed: bool) -> Self {
+        let mut graph = Self::new(n);
+        let mut arcs = Vec::with_capacity(pairs.len());
+        for &(v, w) in pairs {
+            assert!(
+                v < n && w < n,
+                "sparse edge endpoint is outside the vertex range"
+            );
+            arcs.push((v, w));
+            if !directed && v != w {
+                arcs.push((w, v));
+            }
+        }
+        arcs.sort_unstable();
+        arcs.dedup();
+        graph.number_of_directed_edges = arcs.len();
+        graph.adjacency_list = Vec::with_capacity(arcs.len());
+        for &(v, w) in &arcs {
+            graph.vertex_out_degrees[v] += 1;
+            graph.adjacency_list.push(w as u32);
+        }
+        let mut next = 0;
+        for v in 0..n {
+            graph.edge_indices[v] = next;
+            next += graph.vertex_out_degrees[v] as usize;
+        }
+        graph
+    }
+
+    /// Borrows one neighbor list. Panics on an invalid vertex or CSR row.
+    pub fn neighbors(&self, vertex: usize) -> &[u32] {
+        assert!(
+            vertex < self.number_of_vertices as usize,
+            "vertex out of range"
+        );
+        let degree = self.vertex_out_degrees[vertex] as usize;
+        if degree == 0 {
+            return &[];
+        }
+        let start = self.edge_indices[vertex];
+        let end = start
+            .checked_add(degree)
+            .expect("sparse row range overflow");
+        &self.adjacency_list[start..end]
+    }
+
+    /// Grows `adjacency_list` to at least `capacity` entries, padding with 0.
     pub fn resize_adjacency_list(&mut self, capacity: usize) {
         if capacity > self.adjacency_list.len() {
             self.adjacency_list.resize(capacity, 0)
         }
     }
+    /// Grows `vertex_out_degrees` to at least `capacity` entries, padding
+    /// with 0.
     pub fn resize_vertex_out_degrees(&mut self, capacity: usize) {
         if capacity > self.vertex_out_degrees.len() {
             self.vertex_out_degrees.resize(capacity, 0)
         }
     }
+    /// Grows `edge_indices` to at least `capacity` entries, padding with 0.
     pub fn resize_edge_indices(&mut self, capacity: usize) {
         if capacity > self.edge_indices.len() {
             self.edge_indices.resize(capacity, 0)
@@ -155,16 +321,16 @@ impl SparseGraph {
 /// For digraphs, construct with [`DenseGraph::new_directed`] instead and add arcs
 /// with [`DenseGraph::add_arc`].  A graph built one way rejects the other kind of
 /// edge at the call site (a single `bool` check, not a hot-path cost) rather than
-/// silently producing a matrix that disagrees with how it's canonicalized —
+/// silently producing a matrix that disagrees with how it's canonicalized.
 /// [`CanonautManager::canonize_graph`](crate::structs::CanonautManager::canonize_graph)
-/// reads this flag and configures the manager's digraph mode to match automatically.
+/// reads this flag and sets the manager's digraph mode to match.
 ///
 /// A vertex coloring can be attached with [`set_colors`](Self::set_colors); when
 /// present, [`canonize_graph`](crate::structs::CanonautManager::canonize_graph) uses
 /// it automatically.  To canonicalize the same graph under a different coloring
 /// per call (rather than one fixed coloring per graph), pass colors explicitly to
 /// [`canonize_graph_with_colors`](crate::structs::CanonautManager::canonize_graph_with_colors)
-/// instead — it ignores whatever is stored on the graph.
+/// instead, which ignores any colors stored on the graph.
 #[derive(Clone, Debug, PartialEq)]
 #[repr(C)]
 pub struct DenseGraph {
@@ -213,8 +379,8 @@ impl DenseGraph {
 
     pub(crate) fn has_loops(&self) -> bool {
         (0..self.number_of_vertices()).any(|v| {
-            self.adjacency[v * self.words_per_vertex as usize + v / W]
-                & (1usize << (WMASK - v % W)) != 0
+            self.adjacency[v * self.words_per_vertex as usize + v / W] & (1usize << (WMASK - v % W))
+                != 0
         })
     }
 
@@ -234,7 +400,8 @@ impl DenseGraph {
     /// Panics if either vertex is out of range.
     pub fn has_edge(&self, vertex1: usize, vertex2: usize) -> bool {
         assert!(
-            vertex1 < self.number_of_vertices as usize && vertex2 < self.number_of_vertices as usize,
+            vertex1 < self.number_of_vertices as usize
+                && vertex2 < self.number_of_vertices as usize,
             "vertex out of range: has_edge({vertex1}, {vertex2}) on a graph with {} vertices",
             self.number_of_vertices
         );
@@ -245,15 +412,17 @@ impl DenseGraph {
     ///
     /// # Panics
     ///
-    /// Panics if this graph was constructed via [`new_directed`](Self::new_directed) —
-    /// use [`add_arc`](Self::add_arc) instead.
+    /// Panics if this graph was constructed with [`new_directed`](Self::new_directed);
+    /// use [`add_arc`](Self::add_arc) there.
     pub fn add_edge(&mut self, vertex1: usize, vertex2: usize) {
         assert!(
             !self.directed,
             "add_edge() called on a directed DenseGraph; use add_arc() instead"
         );
-        assert!(vertex1 < self.number_of_vertices() && vertex2 < self.number_of_vertices(),
-            "vertex out of range");
+        assert!(
+            vertex1 < self.number_of_vertices() && vertex2 < self.number_of_vertices(),
+            "vertex out of range"
+        );
         add_one_edge(&mut self.adjacency, vertex1, vertex2, self.words_per_vertex);
     }
 
@@ -261,16 +430,23 @@ impl DenseGraph {
     ///
     /// # Panics
     ///
-    /// Panics unless this graph was constructed via [`new_directed`](Self::new_directed) —
+    /// Panics unless this graph was constructed with [`new_directed`](Self::new_directed);
     /// use [`add_edge`](Self::add_edge) for an undirected graph.
     pub fn add_arc(&mut self, source_vertex: usize, target_vertex: usize) {
         assert!(
             self.directed,
             "add_arc() called on an undirected DenseGraph; use add_edge(), or construct with DenseGraph::new_directed()"
         );
-        assert!(source_vertex < self.number_of_vertices() && target_vertex < self.number_of_vertices(),
-            "vertex out of range");
-        add_one_arc(&mut self.adjacency, source_vertex, target_vertex, self.words_per_vertex);
+        assert!(
+            source_vertex < self.number_of_vertices() && target_vertex < self.number_of_vertices(),
+            "vertex out of range"
+        );
+        add_one_arc(
+            &mut self.adjacency,
+            source_vertex,
+            target_vertex,
+            self.words_per_vertex,
+        );
     }
 
     /// Attaches a vertex coloring: `colors[v]` is an arbitrary `u32` color for
@@ -349,7 +525,12 @@ pub fn add_one_edge(graph: &mut [usize], vertex1: usize, vertex2: usize, words_p
 ///
 /// Sets bit `target_vertex` in row `source_vertex` only; use together with the `digraph` option.
 /// `words_per_vertex` is `= ⌈n/64⌉`.
-pub fn add_one_arc(graph: &mut [usize], source_vertex: usize, target_vertex: usize, words_per_vertex: u32) {
+pub fn add_one_arc(
+    graph: &mut [usize],
+    source_vertex: usize,
+    target_vertex: usize,
+    words_per_vertex: u32,
+) {
     let source_row = get_graph_row_mut(graph, source_vertex, words_per_vertex);
     source_row.set_bit(target_vertex);
 }

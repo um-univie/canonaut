@@ -1,14 +1,13 @@
 use crate::bit_ops::{W, WMASK, WSHIFT};
-use crate::support::permute_set;
-use crate::search::canonicalize;
-use crate::simd_ops::{and_popcount, or_reduce_masked};
-use crate::structs::manager::*;
+use crate::simd_ops::{SOFTWARE_POPCOUNT, and_popcount, or_reduce_masked, popcount_often_zero};
 use crate::structs::BitSetOpsMSB0;
+use crate::structs::manager::*;
+use crate::support::permute_set;
 use crate::utilities::{cleanup, mash, words_needed};
 
 pub static DISPATCH_GRAPH: DispatchVec = {
     DispatchVec {
-        is_automorphism: Some(is_automorphism),
+        is_automorphism: Some(is_automorphism_dispatch),
         test_canonical_labeling: Some(test_canonical_labeling),
         update_canonical_graph: Some(updatecan),
         refine: Some(refine),
@@ -20,7 +19,6 @@ pub static DISPATCH_GRAPH: DispatchVec = {
         cleanup: None,
     }
 };
-
 
 pub struct GraphContext {
     pub work_bitset: Vec<usize>,
@@ -35,7 +33,7 @@ impl GraphContext {
         GraphContext {
             work_bitset: vec![0; words_per_vertex],
             work_permutation: vec![0; number_of_vertices],
-            bucket: vec![0; number_of_vertices + 2],  // +2 slack required by refine1
+            bucket: vec![0; number_of_vertices + 2], // +2 slack required by refine1
             dense_workspace: vec![0; words_per_vertex],
         }
     }
@@ -59,13 +57,25 @@ impl GraphContext {
             self.work_bitset.resize(words_per_vertex, 0);
         }
     }
+}
 
-    fn ensure_dnwork_size(&mut self, words_per_vertex: u32) {
-        let words_per_vertex = words_per_vertex as usize;
-        if self.dense_workspace.len() < 2 * 500 * words_per_vertex {
-            self.dense_workspace.resize(2 * 500 * words_per_vertex, 0);
-        }
-    }
+/// Dispatch entry: dense checks need no scratch.
+#[inline]
+fn is_automorphism_dispatch(
+    graph: &[usize],
+    permutation: &[u32],
+    is_directed_graph: bool,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    _context: &mut GraphContext,
+) -> bool {
+    is_automorphism(
+        graph,
+        permutation,
+        is_directed_graph,
+        words_per_vertex,
+        number_of_vertices,
+    )
 }
 
 pub fn is_automorphism(
@@ -81,7 +91,13 @@ pub fn is_automorphism(
     match words_per_vertex {
         1 => is_automorphism_single_word(graph, permutation, is_directed_graph, number_of_vertices),
         2 => is_automorphism_two_words(graph, permutation, is_directed_graph, number_of_vertices),
-        _ => is_automorphism_multiword(graph, permutation, is_directed_graph, words_per_vertex, number_of_vertices),
+        _ => is_automorphism_multiword(
+            graph,
+            permutation,
+            is_directed_graph,
+            words_per_vertex,
+            number_of_vertices,
+        ),
     }
 }
 
@@ -119,7 +135,8 @@ fn is_automorphism_single_word(
 
             // SAFETY: neighbor < n = permutation.len()
             let mapped_neighbor = unsafe { *permutation.get_unchecked(neighbor) } as usize;
-            if mapped_adjacency_row & (1usize << (usize::BITS as usize - 1 - mapped_neighbor)) == 0 {
+            if mapped_adjacency_row & (1usize << (usize::BITS as usize - 1 - mapped_neighbor)) == 0
+            {
                 return false;
             }
         }
@@ -152,10 +169,26 @@ fn is_automorphism_two_words(
         // In MSB-0 encoding, bit j in word 0 is column j (0-63); word 1 is columns 64-127.
         let (mut remaining_word0, mut remaining_word1) = if !is_directed_graph {
             if vertex < W {
-                (row_word0 & if vertex + 1 < W { usize::MAX >> (vertex + 1) } else { 0 }, row_word1)
+                (
+                    row_word0
+                        & if vertex + 1 < W {
+                            usize::MAX >> (vertex + 1)
+                        } else {
+                            0
+                        },
+                    row_word1,
+                )
             } else {
                 let bit_in_word1 = vertex - W;
-                (0, row_word1 & if bit_in_word1 + 1 < W { usize::MAX >> (bit_in_word1 + 1) } else { 0 })
+                (
+                    0,
+                    row_word1
+                        & if bit_in_word1 + 1 < W {
+                            usize::MAX >> (bit_in_word1 + 1)
+                        } else {
+                            0
+                        },
+                )
             }
         } else {
             (row_word0, row_word1)
@@ -207,22 +240,32 @@ fn is_automorphism_multiword(
     number_of_vertices: usize,
 ) -> bool {
     for vertex in 0..number_of_vertices {
-        let current_edges = unsafe { graph.get_unchecked(vertex * words_per_vertex..(vertex + 1) * words_per_vertex) };
+        let current_edges = unsafe {
+            graph.get_unchecked(vertex * words_per_vertex..(vertex + 1) * words_per_vertex)
+        };
         let mapped_vertex = unsafe { *permutation.get_unchecked(vertex) } as usize;
-        let mapped_edges = unsafe { graph.get_unchecked(mapped_vertex * words_per_vertex..(mapped_vertex + 1) * words_per_vertex) };
+        let mapped_edges = unsafe {
+            graph.get_unchecked(
+                mapped_vertex * words_per_vertex..(mapped_vertex + 1) * words_per_vertex,
+            )
+        };
 
         let first_neighbor = if is_directed_graph { 0 } else { vertex + 1 };
         let first_word = first_neighbor >> WSHIFT;
         for (word_index, &word) in current_edges.iter().enumerate().skip(first_word) {
             let mut remaining = if word_index == first_word {
                 word & (usize::MAX >> (first_neighbor & WMASK))
-            } else { word };
+            } else {
+                word
+            };
             while remaining != 0 {
                 let neighbor = word_index * W + WMASK - remaining.trailing_zeros() as usize;
                 remaining &= remaining - 1;
                 // SAFETY: input padding is zero and the permutation maps 0..n onto itself.
                 let mapped_neighbor = unsafe { *permutation.get_unchecked(neighbor) } as usize;
-                if !mapped_edges.is_bit_set(mapped_neighbor) { return false; }
+                if !mapped_edges.is_bit_set(mapped_neighbor) {
+                    return false;
+                }
             }
         }
     }
@@ -252,7 +295,8 @@ pub fn test_canonical_labeling(
     canon_cursor = canonical_graph;
     while vertex_index < number_of_vertices {
         permute_set(
-            &graph[(words_per_vertex as usize).wrapping_mul(labeling[vertex_index as usize] as usize)..],
+            &graph[(words_per_vertex as usize)
+                .wrapping_mul(labeling[vertex_index as usize] as usize)..],
             &mut context.work_bitset,
             words_per_vertex,
             &context.work_permutation,
@@ -294,10 +338,12 @@ pub fn updatecan(
         vertex_index += 1;
     }
     vertex_index = matching_rows;
-    canon_cursor = &mut canonical_graph[(words_per_vertex as usize).wrapping_mul(matching_rows as usize)..];
+    canon_cursor =
+        &mut canonical_graph[(words_per_vertex as usize).wrapping_mul(matching_rows as usize)..];
     while vertex_index < number_of_vertices {
         permute_set(
-            &graph[(words_per_vertex as usize).wrapping_mul(labeling[vertex_index as usize] as usize)..],
+            &graph[(words_per_vertex as usize)
+                .wrapping_mul(labeling[vertex_index as usize] as usize)..],
             canon_cursor,
             words_per_vertex,
             &context.work_permutation,
@@ -307,7 +353,92 @@ pub fn updatecan(
     }
 }
 
+/// Dense refinement.
+///
+/// Builds for baseline x86-64 (plain `cargo build`, Python wheels) cannot
+/// assume POPCNT, so `count_ones` is a bit trick there.  Every x86-64 CPU
+/// since about 2008 has the instruction, so such builds check for it at run
+/// time (the result is cached by std) and use a copy compiled with it.
 pub fn refine(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if SOFTWARE_POPCOUNT && std::arch::is_x86_feature_detected!("popcnt") {
+        // SAFETY: the CPU supports POPCNT, checked just above.
+        return unsafe {
+            refine_popcnt(
+                graph,
+                labeling,
+                partition,
+                level,
+                number_of_cells,
+                neighbor_counts,
+                active_cells,
+                hash_code,
+                words_per_vertex,
+                number_of_vertices,
+                context,
+            )
+        };
+    }
+    refine_with::<SOFTWARE_POPCOUNT>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+/// [`refine`] compiled with POPCNT, for baseline x86 builds on CPUs that have it.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "popcnt")]
+unsafe fn refine_popcnt(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    refine_with::<false>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+#[inline(always)]
+fn refine_with<const SOFTWARE: bool>(
     graph: &[usize],
     labeling: &mut [u32],
     partition: &mut [u32],
@@ -358,13 +489,14 @@ pub fn refine(
         pivot_cell_start = hint;
         active_cells.is_bit_set(pivot_cell_start as usize)
             || {
-                pivot_cell_start = active_cells.next_set_bit((pivot_cell_start + 1) as usize)
-                    .map(|v| v as i32).unwrap_or(-1);
+                pivot_cell_start = active_cells
+                    .next_set_bit((pivot_cell_start + 1) as usize)
+                    .map(|v| v as i32)
+                    .unwrap_or(-1);
                 pivot_cell_start >= 0
             }
             || {
-                pivot_cell_start = active_cells.next_set_bit(0)
-                    .map(|v| v as i32).unwrap_or(-1);
+                pivot_cell_start = active_cells.next_set_bit(0).map(|v| v as i32).unwrap_or(-1);
                 pivot_cell_start >= 0
             }
     } {
@@ -379,7 +511,8 @@ pub fn refine(
 
         if pivot_cell_start == pivot_cell_end {
             // SAFETY: labeling[pivot_cell_start] < vertex_count; row fits in graph slice.
-            let row_start = unsafe { *labeling.get_unchecked(pivot_cell_start as usize) } as usize * word_count;
+            let row_start =
+                unsafe { *labeling.get_unchecked(pivot_cell_start as usize) } as usize * word_count;
             pivot_row = unsafe { graph.get_unchecked(row_start..row_start + word_count) };
 
             scan_cell_start = 0;
@@ -394,13 +527,15 @@ pub fn refine(
                     cell_split_high = scan_cell_end;
                     while cell_split_low <= cell_split_high {
                         // SAFETY: cell_split_low in [scan_cell_start, scan_cell_end] ⊂ [0, vertex_count).
-                        candidate_label = unsafe { *labeling.get_unchecked(cell_split_low as usize) };
+                        candidate_label =
+                            unsafe { *labeling.get_unchecked(cell_split_low as usize) };
                         // Direct MSB-0 bit test — avoids is_bit_set dispatch overhead.
                         // SAFETY: candidate_label < vertex_count ≤ pivot_row.len()*64, so word_idx in bounds.
                         let candidate_vertex = candidate_label as usize;
                         if unsafe { *pivot_row.get_unchecked(candidate_vertex >> WSHIFT) }
                             >> (usize::BITS - 1 - (candidate_vertex & WMASK) as u32)
-                            & 1 != 0
+                            & 1
+                            != 0
                         {
                             cell_split_low += 1;
                         } else {
@@ -408,25 +543,36 @@ pub fn refine(
                             unsafe {
                                 *labeling.get_unchecked_mut(cell_split_low as usize) =
                                     *labeling.get_unchecked(cell_split_high as usize);
-                                *labeling.get_unchecked_mut(cell_split_high as usize) = candidate_label;
+                                *labeling.get_unchecked_mut(cell_split_high as usize) =
+                                    candidate_label;
                             }
-                            if cell_split_high == 0 { cell_split_high = -1; break; }
+                            if cell_split_high == 0 {
+                                cell_split_high = -1;
+                                break;
+                            }
                             cell_split_high -= 1;
                         }
                     }
                     if cell_split_high >= scan_cell_start && cell_split_low <= scan_cell_end {
                         // SAFETY: cell_split_high in [scan_cell_start, scan_cell_end] ⊂ [0, vertex_count).
-                        unsafe { *partition.get_unchecked_mut(cell_split_high as usize) = level as u32 };
+                        unsafe {
+                            *partition.get_unchecked_mut(cell_split_high as usize) = level as u32
+                        };
                         hash_accumulator = mash(hash_accumulator, cell_split_high as i64);
                         *number_of_cells += 1;
                         if active_cells.is_bit_set(scan_cell_start as usize)
-                            || (cell_split_high - scan_cell_start) >= (scan_cell_end - cell_split_low)
+                            || (cell_split_high - scan_cell_start)
+                                >= (scan_cell_end - cell_split_low)
                         {
                             active_cells.set_bit(cell_split_low as usize);
-                            if cell_split_low == scan_cell_end { hint = cell_split_low; }
+                            if cell_split_low == scan_cell_end {
+                                hint = cell_split_low;
+                            }
                         } else {
                             active_cells.set_bit(scan_cell_start as usize);
-                            if cell_split_high == scan_cell_start { hint = scan_cell_start; }
+                            if cell_split_high == scan_cell_start {
+                                hint = scan_cell_start;
+                            }
                         }
                     }
                 }
@@ -436,10 +582,15 @@ pub fn refine(
             context.work_bitset.clear_words(word_count);
             for pivot_member_index in pivot_cell_start as usize..=pivot_cell_end as usize {
                 // SAFETY: pivot_member_index in [pivot_cell_start, pivot_cell_end] ⊂ [0, vertex_count); labeling[pivot_member_index] < vertex_count.
-                context.work_bitset.set_bit(unsafe { *labeling.get_unchecked(pivot_member_index) } as usize);
+                context
+                    .work_bitset
+                    .set_bit(unsafe { *labeling.get_unchecked(pivot_member_index) } as usize);
             }
 
-            hash_accumulator = mash(hash_accumulator, (pivot_cell_end - pivot_cell_start + 1) as i64);
+            hash_accumulator = mash(
+                hash_accumulator,
+                (pivot_cell_end - pivot_cell_start + 1) as i64,
+            );
             scan_cell_start = 0;
             while scan_cell_start < vertex_count {
                 scan_cell_end = scan_cell_start;
@@ -450,63 +601,108 @@ pub fn refine(
                 if scan_cell_start != scan_cell_end {
                     scan_cursor = scan_cell_start;
                     // SAFETY: labeling[scan_cursor] < vertex_count; row fits in graph (vertex_count*word_count words).
-                    let row_start = unsafe { *labeling.get_unchecked(scan_cursor as usize) } as usize * word_count;
-                    neighbor_row = unsafe { graph.get_unchecked(row_start..row_start + word_count) };
-                    popcount_value = and_popcount(&context.work_bitset, neighbor_row, word_count);
+                    let row_start = unsafe { *labeling.get_unchecked(scan_cursor as usize) }
+                        as usize
+                        * word_count;
+                    neighbor_row =
+                        unsafe { graph.get_unchecked(row_start..row_start + word_count) };
+                    popcount_value =
+                        and_popcount::<SOFTWARE>(&context.work_bitset, neighbor_row, word_count);
                     max_count = popcount_value;
                     min_count = popcount_value;
                     // SAFETY: scan_cursor < vertex_count.
-                    unsafe { *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value };
+                    unsafe {
+                        *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value
+                    };
                     context.bucket[popcount_value as usize] = 1;
                     loop {
                         scan_cursor += 1;
-                        if scan_cursor > scan_cell_end { break; }
+                        if scan_cursor > scan_cell_end {
+                            break;
+                        }
                         // SAFETY: scan_cursor <= scan_cell_end < vertex_count; labeling[scan_cursor] < vertex_count.
-                        let row_start = unsafe { *labeling.get_unchecked(scan_cursor as usize) } as usize * word_count;
-                        neighbor_row = unsafe { graph.get_unchecked(row_start..row_start + word_count) };
-                        popcount_value = and_popcount(&context.work_bitset, neighbor_row, word_count);
-                        while min_count > popcount_value { min_count -= 1; context.bucket[min_count as usize] = 0; }
-                        while max_count < popcount_value { max_count += 1; context.bucket[max_count as usize] = 0; }
+                        let row_start = unsafe { *labeling.get_unchecked(scan_cursor as usize) }
+                            as usize
+                            * word_count;
+                        neighbor_row =
+                            unsafe { graph.get_unchecked(row_start..row_start + word_count) };
+                        popcount_value = and_popcount::<SOFTWARE>(
+                            &context.work_bitset,
+                            neighbor_row,
+                            word_count,
+                        );
+                        while min_count > popcount_value {
+                            min_count -= 1;
+                            context.bucket[min_count as usize] = 0;
+                        }
+                        while max_count < popcount_value {
+                            max_count += 1;
+                            context.bucket[max_count as usize] = 0;
+                        }
                         context.bucket[popcount_value as usize] += 1;
                         // SAFETY: scan_cursor < vertex_count.
-                        unsafe { *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value };
+                        unsafe {
+                            *neighbor_counts.get_unchecked_mut(scan_cursor as usize) =
+                                popcount_value
+                        };
                     }
                     if min_count == max_count {
-                        hash_accumulator = mash(hash_accumulator, (min_count + scan_cell_start as u32) as i64);
+                        hash_accumulator = mash(
+                            hash_accumulator,
+                            (min_count + scan_cell_start as u32) as i64,
+                        );
                     } else {
                         cell_split_low = scan_cell_start;
                         largest_bucket_size = -1;
-                        for popcount_bucket in min_count as usize..=max_count as usize {
-                            if context.bucket[popcount_bucket] != 0 {
-                                cell_split_high = cell_split_low + context.bucket[popcount_bucket] as i32;
-                                context.bucket[popcount_bucket] = cell_split_low as u32;
-                                hash_accumulator = mash(hash_accumulator, (popcount_bucket as i32 + cell_split_low) as i64);
+                        let first_bucket = min_count as usize;
+                        for (offset, bucket_entry) in context.bucket
+                            [first_bucket..=max_count as usize]
+                            .iter_mut()
+                            .enumerate()
+                        {
+                            let popcount_bucket = first_bucket + offset;
+                            if *bucket_entry != 0 {
+                                cell_split_high = cell_split_low + *bucket_entry as i32;
+                                *bucket_entry = cell_split_low as u32;
+                                hash_accumulator = mash(
+                                    hash_accumulator,
+                                    (popcount_bucket as i32 + cell_split_low) as i64,
+                                );
                                 if cell_split_high - cell_split_low > largest_bucket_size {
                                     largest_bucket_size = cell_split_high - cell_split_low;
                                     largest_bucket_start = cell_split_low;
                                 }
                                 if cell_split_low != scan_cell_start {
                                     active_cells.set_bit(cell_split_low as usize);
-                                    if cell_split_high - cell_split_low == 1 { hint = cell_split_low; }
+                                    if cell_split_high - cell_split_low == 1 {
+                                        hint = cell_split_low;
+                                    }
                                     *number_of_cells += 1;
                                 }
                                 if cell_split_high <= scan_cell_end {
                                     // SAFETY: cell_split_high >= 1 (cell_split_low != scan_cell_start ≥ 0 → cell_split_low ≥ 1 → cell_split_high > cell_split_low ≥ 1).
-                                    unsafe { *partition.get_unchecked_mut((cell_split_high - 1) as usize) = level as u32 };
+                                    unsafe {
+                                        *partition
+                                            .get_unchecked_mut((cell_split_high - 1) as usize) =
+                                            level as u32
+                                    };
                                 }
                                 cell_split_low = cell_split_high;
                             }
                         }
 
                         let reorder_start = scan_cell_start as usize;
-                        let reorder_end   = scan_cell_end as usize;
+                        let reorder_end = scan_cell_end as usize;
                         for reorder_index in reorder_start..=reorder_end {
                             // SAFETY: reorder_index < vertex_count; neighbor_counts[reorder_index] ≤ vertex_count < bucket.len().
-                            let bucket_index = unsafe { *neighbor_counts.get_unchecked(reorder_index) } as usize;
+                            let bucket_index =
+                                unsafe { *neighbor_counts.get_unchecked(reorder_index) } as usize;
                             let position = unsafe { *context.bucket.get_unchecked(bucket_index) };
                             unsafe { *context.bucket.get_unchecked_mut(bucket_index) += 1 };
                             unsafe {
-                                *context.work_permutation.get_unchecked_mut(position as usize) =
+                                *context
+                                    .work_permutation
+                                    .get_unchecked_mut(position as usize) =
                                     *labeling.get_unchecked(reorder_index);
                             }
                         }
@@ -531,7 +727,87 @@ pub fn refine(
     *hash_code = cleanup(hash_accumulator) as u32;
 }
 
+/// Dense refinement for one-word graphs; dispatches like [`refine`].
 pub fn refine1(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if SOFTWARE_POPCOUNT && std::arch::is_x86_feature_detected!("popcnt") {
+        // SAFETY: the CPU supports POPCNT, checked just above.
+        return unsafe {
+            refine1_popcnt(
+                graph,
+                labeling,
+                partition,
+                level,
+                number_of_cells,
+                neighbor_counts,
+                active_cells,
+                hash_code,
+                words_per_vertex,
+                number_of_vertices,
+                context,
+            )
+        };
+    }
+    refine1_with::<SOFTWARE_POPCOUNT>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+/// [`refine1`] compiled with POPCNT, for baseline x86 builds on CPUs that have it.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "popcnt")]
+unsafe fn refine1_popcnt(
+    graph: &[usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    number_of_cells: &mut u32,
+    neighbor_counts: &mut [u32],
+    active_cells: &mut [usize],
+    hash_code: &mut u32,
+    words_per_vertex: u32,
+    number_of_vertices: u32,
+    context: &mut GraphContext,
+) {
+    refine1_with::<false>(
+        graph,
+        labeling,
+        partition,
+        level,
+        number_of_cells,
+        neighbor_counts,
+        active_cells,
+        hash_code,
+        words_per_vertex,
+        number_of_vertices,
+        context,
+    )
+}
+
+#[inline(always)]
+fn refine1_with<const SOFTWARE: bool>(
     graph: &[usize],
     labeling: &mut [u32],
     partition: &mut [u32],
@@ -579,24 +855,59 @@ pub fn refine1(
     debug_assert!(context.work_permutation.len() >= vertex_count);
 
     // Inline bit-ops on single-word active set (word_count=1): no bounds-check branch.
-    macro_rules! a_test   { ($x:expr) => { (*active_cell_word >> (usize::BITS - 1 - $x as u32)) & 1 != 0 } }
-    macro_rules! a_set    { ($x:expr) => { *active_cell_word |= 1usize << (usize::BITS - 1 - $x as u32) } }
-    macro_rules! a_unset  { ($x:expr) => { *active_cell_word &= !(1usize << (usize::BITS - 1 - $x as u32)) } }
+    macro_rules! a_test {
+        ($x:expr) => {
+            (*active_cell_word >> (usize::BITS - 1 - $x as u32)) & 1 != 0
+        };
+    }
+    macro_rules! a_set {
+        ($x:expr) => {
+            *active_cell_word |= 1usize << (usize::BITS - 1 - $x as u32)
+        };
+    }
+    macro_rules! a_unset {
+        ($x:expr) => {
+            *active_cell_word &= !(1usize << (usize::BITS - 1 - $x as u32))
+        };
+    }
     // next bit in active_cell_word at or after `pos+1` (MSB-0); returns -1 if none.
-    macro_rules! a_next   { ($pos:expr) => {{
-        let masked = *active_cell_word & if ($pos as usize) < WMASK { usize::MAX >> ($pos as u32 + 1) } else { 0 };
-        if masked != 0 { masked.leading_zeros() as i32 } else { -1 }
-    }};}
-    macro_rules! a_first  { () => {{
-        if *active_cell_word != 0 { active_cell_word.leading_zeros() as i32 } else { -1 }
-    }};}
+    macro_rules! a_next {
+        ($pos:expr) => {{
+            let masked = *active_cell_word
+                & if ($pos as usize) < WMASK {
+                    usize::MAX >> ($pos as u32 + 1)
+                } else {
+                    0
+                };
+            if masked != 0 {
+                masked.leading_zeros() as i32
+            } else {
+                -1
+            }
+        }};
+    }
+    macro_rules! a_first {
+        () => {{
+            if *active_cell_word != 0 {
+                active_cell_word.leading_zeros() as i32
+            } else {
+                -1
+            }
+        }};
+    }
     hash_accumulator = *number_of_cells as i64;
     hint = 0;
     while *number_of_cells < number_of_vertices && {
         pivot_cell_start = hint;
         a_test!(pivot_cell_start)
-            || { pivot_cell_start = a_next!(pivot_cell_start); pivot_cell_start >= 0 }
-            || { pivot_cell_start = a_first!();      pivot_cell_start >= 0 }
+            || {
+                pivot_cell_start = a_next!(pivot_cell_start);
+                pivot_cell_start >= 0
+            }
+            || {
+                pivot_cell_start = a_first!();
+                pivot_cell_start >= 0
+            }
     } {
         a_unset!(pivot_cell_start);
         pivot_cell_end = pivot_cell_start;
@@ -604,11 +915,14 @@ pub fn refine1(
         while unsafe { *partition.get_unchecked(pivot_cell_end as usize) } as i32 > level {
             pivot_cell_end += 1;
         }
-        hash_accumulator =
-            ((hash_accumulator ^ 0o65435_u32 as i64) + (pivot_cell_start + pivot_cell_end) as i64) & 0o77777_u32 as i64;
+        hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64)
+            + (pivot_cell_start + pivot_cell_end) as i64)
+            & 0o77777_u32 as i64;
         if pivot_cell_start == pivot_cell_end {
             // SAFETY: pivot_cell_start < vertex_count, labeling[pivot_cell_start] < vertex_count, graph.len() == vertex_count → pivot_row_slice non-empty.
-            pivot_row_slice = unsafe { graph.get_unchecked(*labeling.get_unchecked(pivot_cell_start as usize) as usize..) };
+            pivot_row_slice = unsafe {
+                graph.get_unchecked(*labeling.get_unchecked(pivot_cell_start as usize) as usize..)
+            };
             let pivot_row_word = pivot_row_slice[0];
             scan_cell_start = 0;
             while scan_cell_start < number_of_vertices as i32 {
@@ -622,7 +936,8 @@ pub fn refine1(
                     cell_split_high = scan_cell_end;
                     while cell_split_low <= cell_split_high {
                         // SAFETY: cell_split_low <= scan_cell_end < vertex_count; labeling[cell_split_low] < vertex_count.
-                        candidate_label = unsafe { *labeling.get_unchecked(cell_split_low as usize) };
+                        candidate_label =
+                            unsafe { *labeling.get_unchecked(cell_split_low as usize) };
                         // Direct MSB-0 bit test — avoids trait-method branch (candidate_label < 64).
                         if pivot_row_word >> (usize::BITS - 1 - candidate_label) & 1 != 0 {
                             cell_split_low += 1;
@@ -631,18 +946,24 @@ pub fn refine1(
                             unsafe {
                                 *labeling.get_unchecked_mut(cell_split_low as usize) =
                                     *labeling.get_unchecked(cell_split_high as usize);
-                                *labeling.get_unchecked_mut(cell_split_high as usize) = candidate_label;
+                                *labeling.get_unchecked_mut(cell_split_high as usize) =
+                                    candidate_label;
                             }
                             cell_split_high -= 1;
                         }
                     }
                     if cell_split_high >= scan_cell_start && cell_split_low <= scan_cell_end {
                         // SAFETY: cell_split_high < vertex_count (cell end marker).
-                        unsafe { *partition.get_unchecked_mut(cell_split_high as usize) = level as u32 };
-                        hash_accumulator =
-                            ((hash_accumulator ^ 0o65435_u32 as i64) + cell_split_high as i64) & 0o77777_u32 as i64;
+                        unsafe {
+                            *partition.get_unchecked_mut(cell_split_high as usize) = level as u32
+                        };
+                        hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64)
+                            + cell_split_high as i64)
+                            & 0o77777_u32 as i64;
                         *number_of_cells += 1;
-                        if a_test!(scan_cell_start) || cell_split_high - scan_cell_start >= scan_cell_end - cell_split_low {
+                        if a_test!(scan_cell_start)
+                            || cell_split_high - scan_cell_start >= scan_cell_end - cell_split_low
+                        {
                             a_set!(cell_split_low);
                             if cell_split_low == scan_cell_end {
                                 hint = cell_split_low;
@@ -666,7 +987,8 @@ pub fn refine1(
                 pivot_bitset_word |= 1usize << (usize::BITS - 1 - pivot_member_label);
                 scan_cursor += 1;
             }
-            hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64) + (pivot_cell_end - pivot_cell_start + 1) as i64)
+            hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64)
+                + (pivot_cell_end - pivot_cell_start + 1) as i64)
                 & 0o77777_u32 as i64;
             scan_cell_start = 0;
             while scan_cell_start < number_of_vertices as i32 {
@@ -678,12 +1000,19 @@ pub fn refine1(
                 if scan_cell_start != scan_cell_end {
                     scan_cursor = scan_cell_start;
                     // SAFETY: scan_cursor < vertex_count, labeling[scan_cursor] < vertex_count, graph.len() == vertex_count.
-                    intersection_word = pivot_bitset_word & unsafe { *graph.get_unchecked(*labeling.get_unchecked(scan_cursor as usize) as usize) };
-                    popcount_value = intersection_word.count_ones();
+                    intersection_word = pivot_bitset_word
+                        & unsafe {
+                            *graph.get_unchecked(
+                                *labeling.get_unchecked(scan_cursor as usize) as usize
+                            )
+                        };
+                    popcount_value = popcount_often_zero::<SOFTWARE>(intersection_word);
                     max_count = popcount_value as i32;
                     min_count = max_count;
                     // SAFETY: scan_cursor < vertex_count.
-                    unsafe { *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value };
+                    unsafe {
+                        *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value
+                    };
                     // SAFETY: popcount_value <= vertex_count < bucket.len().
                     unsafe { *context.bucket.get_unchecked_mut(popcount_value as usize) = 1 };
                     loop {
@@ -692,8 +1021,13 @@ pub fn refine1(
                             break;
                         }
                         // SAFETY: scan_cursor <= scan_cell_end < vertex_count.
-                        intersection_word = pivot_bitset_word & unsafe { *graph.get_unchecked(*labeling.get_unchecked(scan_cursor as usize) as usize) };
-                        popcount_value = intersection_word.count_ones();
+                        intersection_word = pivot_bitset_word
+                            & unsafe {
+                                *graph.get_unchecked(
+                                    *labeling.get_unchecked(scan_cursor as usize) as usize
+                                )
+                            };
+                        popcount_value = popcount_often_zero::<SOFTWARE>(intersection_word);
                         while min_count > popcount_value as i32 {
                             min_count -= 1;
                             // SAFETY: min_count in 0..=vertex_count.
@@ -705,10 +1039,14 @@ pub fn refine1(
                             unsafe { *context.bucket.get_unchecked_mut(max_count as usize) = 0 };
                         }
                         unsafe { *context.bucket.get_unchecked_mut(popcount_value as usize) += 1 };
-                        unsafe { *neighbor_counts.get_unchecked_mut(scan_cursor as usize) = popcount_value };
+                        unsafe {
+                            *neighbor_counts.get_unchecked_mut(scan_cursor as usize) =
+                                popcount_value
+                        };
                     }
                     if min_count == max_count {
-                        hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64) + (min_count + scan_cell_start) as i64)
+                        hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64)
+                            + (min_count + scan_cell_start) as i64)
                             & 0o77777_u32 as i64;
                     } else {
                         cell_split_low = scan_cell_start;
@@ -717,9 +1055,15 @@ pub fn refine1(
                         while scan_cursor <= max_count {
                             // SAFETY: scan_cursor (a count) <= vertex_count < bucket.len().
                             if unsafe { *context.bucket.get_unchecked(scan_cursor as usize) } != 0 {
-                                cell_split_high = cell_split_low + unsafe { *context.bucket.get_unchecked(scan_cursor as usize) } as i32;
-                                unsafe { *context.bucket.get_unchecked_mut(scan_cursor as usize) = cell_split_low as u32 };
-                                hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64) + (scan_cursor + cell_split_low) as i64)
+                                cell_split_high = cell_split_low
+                                    + unsafe { *context.bucket.get_unchecked(scan_cursor as usize) }
+                                        as i32;
+                                unsafe {
+                                    *context.bucket.get_unchecked_mut(scan_cursor as usize) =
+                                        cell_split_low as u32
+                                };
+                                hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64)
+                                    + (scan_cursor + cell_split_low) as i64)
                                     & 0o77777_u32 as i64;
                                 if cell_split_high - cell_split_low > largest_bucket_size {
                                     largest_bucket_size = cell_split_high - cell_split_low;
@@ -734,7 +1078,11 @@ pub fn refine1(
                                 }
                                 if cell_split_high <= scan_cell_end {
                                     // SAFETY: cell_split_high-1 < vertex_count.
-                                    unsafe { *partition.get_unchecked_mut((cell_split_high - 1) as usize) = level as u32 };
+                                    unsafe {
+                                        *partition
+                                            .get_unchecked_mut((cell_split_high - 1) as usize) =
+                                            level as u32
+                                    };
                                 }
                                 cell_split_low = cell_split_high;
                             }
@@ -745,16 +1093,32 @@ pub fn refine1(
                         scan_cursor = reorder_start;
                         while scan_cursor <= reorder_end {
                             // SAFETY: scan_cursor < vertex_count, neighbor_counts[scan_cursor] <= vertex_count < bucket.len().
-                            let bucket_index = unsafe { *context.bucket.get_unchecked(*neighbor_counts.get_unchecked(scan_cursor as usize) as usize) };
-                            unsafe { *context.bucket.get_unchecked_mut(*neighbor_counts.get_unchecked(scan_cursor as usize) as usize) += 1 };
+                            let bucket_index = unsafe {
+                                *context.bucket.get_unchecked(
+                                    *neighbor_counts.get_unchecked(scan_cursor as usize) as usize,
+                                )
+                            };
+                            unsafe {
+                                *context.bucket.get_unchecked_mut(
+                                    *neighbor_counts.get_unchecked(scan_cursor as usize) as usize,
+                                ) += 1
+                            };
                             // SAFETY: bucket_index < vertex_count (it's a position index).
-                            unsafe { *context.work_permutation.get_unchecked_mut(bucket_index as usize) = *labeling.get_unchecked(scan_cursor as usize) };
+                            unsafe {
+                                *context
+                                    .work_permutation
+                                    .get_unchecked_mut(bucket_index as usize) =
+                                    *labeling.get_unchecked(scan_cursor as usize)
+                            };
                             scan_cursor += 1;
                         }
                         scan_cursor = reorder_start;
                         while scan_cursor <= reorder_end {
                             // SAFETY: scan_cursor < vertex_count, work_permutation.len() >= vertex_count.
-                            unsafe { *labeling.get_unchecked_mut(scan_cursor as usize) = *context.work_permutation.get_unchecked(scan_cursor as usize) };
+                            unsafe {
+                                *labeling.get_unchecked_mut(scan_cursor as usize) =
+                                    *context.work_permutation.get_unchecked(scan_cursor as usize)
+                            };
                             scan_cursor += 1;
                         }
 
@@ -768,7 +1132,8 @@ pub fn refine1(
             }
         }
     }
-    hash_accumulator = ((hash_accumulator ^ 0o65435_u32 as i64) + *number_of_cells as i64) & 0o77777_u32 as i64;
+    hash_accumulator =
+        ((hash_accumulator ^ 0o65435_u32 as i64) + *number_of_cells as i64) & 0o77777_u32 as i64;
     *hash_code = (hash_accumulator % 0o77777_u32 as i64) as u32;
 }
 
@@ -795,7 +1160,7 @@ pub fn cheap_automorphism_check(
     let mut cell_count = (!first) as u32;
     let mut nontrivial_cell_starts = first as u32;
     for cell_index in 1..vertex_count {
-        let curr = unsafe { *partition.get_unchecked(cell_index)     } > level;
+        let curr = unsafe { *partition.get_unchecked(cell_index) } > level;
         let prev = unsafe { *partition.get_unchecked(cell_index - 1) } > level;
         cell_count += (!curr) as u32;
         nontrivial_cell_starts += (curr & !prev) as u32;
@@ -829,7 +1194,11 @@ fn bestcell(
         if unsafe { *partition.get_unchecked(vertex_index as usize) } as i32 > level {
             let nontrivial_index = nontrivial_cell_count;
             nontrivial_cell_count += 1;
-            unsafe { *context.work_permutation.get_unchecked_mut(nontrivial_index as usize) = vertex_index };
+            unsafe {
+                *context
+                    .work_permutation
+                    .get_unchecked_mut(nontrivial_index as usize) = vertex_index
+            };
             while unsafe { *partition.get_unchecked(vertex_index as usize) } as i32 > level {
                 vertex_index += 1;
             }
@@ -843,22 +1212,40 @@ fn bestcell(
     second_cell_index = 1;
     while second_cell_index < nontrivial_cell_count {
         context.work_bitset[..words_per_vertex as usize].fill(0);
-        vertex_index = unsafe { *context.work_permutation.get_unchecked(second_cell_index as usize) } - 1;
+        vertex_index = unsafe {
+            *context
+                .work_permutation
+                .get_unchecked(second_cell_index as usize)
+        } - 1;
         loop {
             vertex_index += 1;
             let member_vertex = unsafe { *labeling.get_unchecked(vertex_index as usize) } as usize;
-            unsafe { *context.work_bitset.get_unchecked_mut(member_vertex / usize::BITS as usize) |= 1usize << (usize::BITS - 1 - (member_vertex % usize::BITS as usize) as u32); }
+            unsafe {
+                *context
+                    .work_bitset
+                    .get_unchecked_mut(member_vertex / usize::BITS as usize) |=
+                    1usize << (usize::BITS - 1 - (member_vertex % usize::BITS as usize) as u32);
+            }
             if unsafe { *partition.get_unchecked(vertex_index as usize) } as i32 <= level {
                 break;
             }
         }
         first_cell_index = 0;
         while first_cell_index < second_cell_index {
-            let first_cell_vertex = unsafe { *context.work_permutation.get_unchecked(first_cell_index as usize) };
-            current_graph_index = words_per_vertex as usize * unsafe { *labeling.get_unchecked(first_cell_vertex as usize) } as usize;
+            let first_cell_vertex = unsafe {
+                *context
+                    .work_permutation
+                    .get_unchecked(first_cell_index as usize)
+            };
+            current_graph_index = words_per_vertex as usize
+                * unsafe { *labeling.get_unchecked(first_cell_vertex as usize) } as usize;
             let (any1, any2) = or_reduce_masked(
                 &context.work_bitset,
-                unsafe { graph.get_unchecked(current_graph_index..current_graph_index + words_per_vertex as usize) },
+                unsafe {
+                    graph.get_unchecked(
+                        current_graph_index..current_graph_index + words_per_vertex as usize,
+                    )
+                },
                 words_per_vertex as usize,
             );
             if any1 && any2 {
@@ -880,7 +1267,11 @@ fn bestcell(
         }
         vertex_index += 1;
     }
-    unsafe { *context.work_permutation.get_unchecked(first_cell_index as usize) }
+    unsafe {
+        *context
+            .work_permutation
+            .get_unchecked(first_cell_index as usize)
+    }
 }
 
 pub fn target_cell(
@@ -897,7 +1288,10 @@ pub fn target_cell(
 ) -> i32 {
     // SAFETY: cell_index < number_of_vertices in loop
     let mut cell_index: i32;
-    debug_assert!(hint < 0 || (hint as u32) < number_of_vertices, "hint={hint} out of bounds for number_of_vertices={number_of_vertices}");
+    debug_assert!(
+        hint < 0 || (hint as u32) < number_of_vertices,
+        "hint={hint} out of bounds for number_of_vertices={number_of_vertices}"
+    );
     if hint >= 0
         && (hint as u32) < number_of_vertices
         // SAFETY: hint >= 0 && hint < number_of_vertices checked above
@@ -918,44 +1312,17 @@ pub fn target_cell(
         ) as i32
     } else {
         cell_index = 0;
-        while cell_index < number_of_vertices as i32 && unsafe { *partition.get_unchecked(cell_index as usize) } as i32 <= level {
+        while cell_index < number_of_vertices as i32
+            && unsafe { *partition.get_unchecked(cell_index as usize) } as i32 <= level
+        {
             cell_index += 1;
         }
-        if cell_index == number_of_vertices as i32 { 0 } else { cell_index }
+        if cell_index == number_of_vertices as i32 {
+            0
+        } else {
+            cell_index
+        }
     }
-}
-
-pub fn dense_canonize(
-    graph: &mut [usize],
-    labeling: &mut [u32],
-    partition: &mut [u32],
-    orbits: &mut [u32],
-    options: &mut CanonautOptions,
-    stats: &mut Statistics,
-    words_per_vertex: u32,
-    number_of_vertices: u32,
-    canonical_graph: Option<&mut [usize]>,
-    context: &mut GraphContext,
-) {
-    context.ensure_dnwork_size(words_per_vertex);
-    // Split borrow: dense_workspace needs &mut, rest of context needed by canonicalize.
-    // Use a temporary to avoid simultaneous mutable borrows.
-    let mut dense_workspace = std::mem::take(&mut context.dense_workspace);
-    canonicalize(
-        graph,
-        labeling,
-        partition,
-        None,
-        orbits,
-        options,
-        stats,
-        &mut dense_workspace,
-        words_per_vertex,
-        number_of_vertices,
-        canonical_graph,
-        context,
-    );
-    context.dense_workspace = dense_workspace;
 }
 
 pub fn refine_freedyn() {

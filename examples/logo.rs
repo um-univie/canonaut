@@ -82,7 +82,11 @@ fn vertex_positions() -> Vec<(f64, f64)> {
     (0..10)
         .map(|vertex| {
             let ring_index = vertex % 5;
-            let radius = if vertex < 5 { OUTER_RADIUS } else { INNER_RADIUS };
+            let radius = if vertex < 5 {
+                OUTER_RADIUS
+            } else {
+                INNER_RADIUS
+            };
             let angle = -PI / 2.0 + (ring_index as f64) * 2.0 * PI / 5.0;
             (center + radius * angle.cos(), center + radius * angle.sin())
         })
@@ -131,7 +135,13 @@ fn edges(graph: &DenseGraph) -> Vec<(usize, usize)> {
     list
 }
 
-fn render_mark(theme: &Theme, positions: &[(f64, f64)], edges: &[(usize, usize)], orbits: &[usize], indent: &str) -> String {
+fn render_mark(
+    theme: &Theme,
+    positions: &[(f64, f64)],
+    edges: &[(usize, usize)],
+    orbits: &[usize],
+    indent: &str,
+) -> String {
     let mut svg = String::new();
 
     let _ = writeln!(svg, "{indent}<g stroke-linecap=\"round\">");
@@ -157,7 +167,12 @@ fn render_mark(theme: &Theme, positions: &[(f64, f64)], edges: &[(usize, usize)]
     svg
 }
 
-fn render_logo(theme: &Theme, positions: &[(f64, f64)], edges: &[(usize, usize)], orbits: &[usize]) -> String {
+fn render_logo(
+    theme: &Theme,
+    positions: &[(f64, f64)],
+    edges: &[(usize, usize)],
+    orbits: &[usize],
+) -> String {
     let mut svg = String::new();
     let _ = writeln!(
         svg,
@@ -187,7 +202,12 @@ fn render_logo(theme: &Theme, positions: &[(f64, f64)], edges: &[(usize, usize)]
     svg
 }
 
-fn render_square_mark(theme: &Theme, positions: &[(f64, f64)], edges: &[(usize, usize)], orbits: &[usize]) -> String {
+fn render_square_mark(
+    theme: &Theme,
+    positions: &[(f64, f64)],
+    edges: &[(usize, usize)],
+    orbits: &[usize],
+) -> String {
     let mut svg = String::new();
     let _ = writeln!(
         svg,
@@ -206,8 +226,14 @@ fn main() -> std::io::Result<()> {
     let edge_list = edges(&graph);
     let orbits = orbits_after_individualising_one_vertex(&graph);
 
-    let distinct_orbits = orbits.iter().collect::<std::collections::BTreeSet<_>>().len();
-    println!("Petersen graph: {} edges, {distinct_orbits} orbits after individualising one vertex", edge_list.len());
+    let distinct_orbits = orbits
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    println!(
+        "Petersen graph: {} edges, {distinct_orbits} orbits after individualising one vertex",
+        edge_list.len()
+    );
 
     std::fs::create_dir_all("assets")?;
     for theme in [&LIGHT, &DARK] {
@@ -215,7 +241,10 @@ fn main() -> std::io::Result<()> {
         std::fs::write(&path, render_logo(theme, &positions, &edge_list, &orbits))?;
         println!("wrote {path}");
     }
-    std::fs::write("assets/logo-mark.svg", render_square_mark(&LIGHT, &positions, &edge_list, &orbits))?;
+    std::fs::write(
+        "assets/logo-mark.svg",
+        render_square_mark(&LIGHT, &positions, &edge_list, &orbits),
+    )?;
     println!("wrote assets/logo-mark.svg");
     Ok(())
 }

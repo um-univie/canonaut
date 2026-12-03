@@ -17,9 +17,10 @@ the two can be diffed against each other.
 ## Before opening a pull request
 
 ```sh
-cargo test                    # 105 tests, incl. the committed smoke corpus
+cargo test                    # includes the committed smoke corpus
 cargo test -- --include-ignored   # + the full pynauty cross-validation
-cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --all-targets --features dev-tools -- -D warnings
 ```
 
 Changes to the search, refinement, or bitset routines should also be checked
@@ -36,17 +37,17 @@ If a change can affect performance, report before/after numbers from
 
 ## Ground rules for the core
 
-- **Canonical forms may not change.** `test_data/smoke/` and the full corpora
-  compare canonaut's output byte-for-byte against pynauty; any change that
+- Canonical forms may not change. `test_data/smoke/` and the full corpora
+  compare canonaut's output byte for byte with pynauty, so a change that
   moves those outputs is a breaking change, not a bug fix.
-- **`unsafe` stays internal and justified.** Every `unsafe` block carries a
-  `// SAFETY:` comment stating the invariant that makes it sound. The public
-  API contains no `unsafe fn`; keep it that way.
-- **No allocation in the steady state.** `CanonautManager` owns its buffers and
-  reuses them; `src/bin/memcheck` reports steady-state allocation counts and
-  they should stay at zero.
-- **Naming.** Identifiers are spelled out (`words_per_vertex`, not `m`) even
-  where nauty abbreviates; a comment naming the nauty counterpart is welcome.
+- `unsafe` stays internal and justified. Every `unsafe` block has a
+  `// SAFETY:` comment stating the invariant that makes it sound, and the
+  public API has no `unsafe fn`.
+- Warm managers do not allocate. `CanonautManager` owns its buffers and
+  reuses them; `src/bin/memcheck` (feature `dev-tools`) reports the
+  steady-state allocation count, which should stay at zero.
+- Identifiers are spelled out (`words_per_vertex`, not `m`) even where nauty
+  abbreviates; a comment naming the nauty counterpart is welcome.
 
 ## Reporting a bug
 

@@ -13,8 +13,8 @@ pip install canonaut
 
 ## Usage
 
-Nodes can be any hashable value — ints, strings, tuples, whatever you already
-have. No need to relabel your graph to `0..n-1` first.
+Nodes can be any hashable value, such as ints, strings or tuples, so there is
+no need to relabel a graph to `0..n-1` first.
 
 ```python
 import canonaut
@@ -40,19 +40,40 @@ print(r.generators)
 # Orbits, grouped by original node label
 print(r.orbits)               # [['a','b','c','d']] for the 4-cycle
 
-# Isomorphism test — works with different label sets on each side
+# Isomorphism test; the two graphs may use different labels
 canonaut.are_isomorphic(
     [("p","q"),("q","r"),("r","s"),("s","p")],
     [(1,2),(2,3),(3,4),(4,1)],
 )  # True
 
-# Hashable canonical key for deduplication — equal iff the graphs are isomorphic
+# Hashable canonical key: equal if and only if the graphs are isomorphic
 key = r.canonical_bytes()
 
 # networkx graphs work directly (duck-typed, no hard dependency)
 import networkx as nx
 r = canonaut.canonize(nx.petersen_graph())
 ```
+
+### Generating graphs, graph6 and group orders
+
+```python
+# One graph per isomorphism class (ported from nauty's geng), streamed as edge lists
+for edges in canonaut.enumerate_graphs(7, connected=True, max_degree=3):
+    ...
+canonaut.count_graphs(10)                         # (12005168, [counts per edge count])
+canonaut.count_graphs(10, triangle_free=True)[0]  # 12172; also square_free, bipartite
+
+# graph6 I/O
+canonaut.to_graph6([("a","b"), ("b","c"), ("c","a")])   # b'Bw\n'
+canonaut.from_graph6(open("graphs.g6", "rb").read())     # [(n, edges), ...]
+list(canonaut.enumerate_graphs(4, graph6=True))          # 11 records, e.g. b'C?'
+
+# Exact automorphism group order (Python int; None beyond 2**128 - 1)
+canonaut.automorphism_group_order(nx.petersen_graph())  # 120
+```
+
+`enumerate_graphs` runs ahead on a background thread without holding the
+GIL; breaking out of the loop stops it. The package ships type stubs (`py.typed`).
 
 ### Isolated vertices
 
@@ -104,7 +125,7 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `labeling` | `list` | Original nodes in canonical order — `labeling[i]` is the node placed at canonical position `i` |
+| `labeling` | `list` | Original nodes in canonical order: `labeling[i]` is the node at canonical position `i` |
 | `orbits` | `list[list]` | Automorphism-group orbits, as groups of original nodes |
 | `canonical_edges` | `list[tuple[int,int]]` | Edges of the canonical form, in canonical-position (`0..n-1`) space |
 | `group_size1`, `group_size2` | `float`, `int` | `\|Aut(G)\| ~= group_size1 * 10**group_size2` |

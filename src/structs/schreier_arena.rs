@@ -102,7 +102,11 @@ impl PermArena {
     /// Pushes a new permutation into the arena and returns its ID.
     /// Reuses memory from deleted permutations if available.
     pub fn alloc(&mut self, permutation: &[u32]) -> PermId {
-        debug_assert_eq!(permutation.len(), self.permutation_length, "Permutation size mismatch");
+        debug_assert_eq!(
+            permutation.len(),
+            self.permutation_length,
+            "Permutation size mismatch"
+        );
 
         // STRATEGY 1: Reuse a hole
         if let Some(reused_id) = self.free_storage.pop() {
@@ -234,38 +238,94 @@ impl SchreierSims {
     ) {
         let permutation_length = permutation.len();
         // SAFETY macros: all *x values are vertex indices < permutation_length; all arrays have len = permutation_length.
-        macro_rules! perm_at  { ($v:expr) => { unsafe { *permutation.get_unchecked($v as usize) } } }
-        macro_rules! perm_a_at { ($v:expr) => { unsafe { *workperm_a.get_unchecked($v as usize) } } }
-        macro_rules! perm_b_at { ($v:expr) => { unsafe { *workperm_b.get_unchecked($v as usize) } } }
+        macro_rules! perm_at {
+            ($v:expr) => {
+                unsafe { *permutation.get_unchecked($v as usize) }
+            };
+        }
+        macro_rules! perm_a_at {
+            ($v:expr) => {
+                unsafe { *workperm_a.get_unchecked($v as usize) }
+            };
+        }
+        macro_rules! perm_b_at {
+            ($v:expr) => {
+                unsafe { *workperm_b.get_unchecked($v as usize) }
+            };
+        }
 
         if power <= 5 {
             match power {
                 0 => (),
-                1 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(*entry); } }
-                2 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(*entry)); } }
-                3 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(perm_at!(*entry))); } }
-                4 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(perm_at!(perm_at!(*entry)))); } }
-                5 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(perm_at!(perm_at!(perm_at!(*entry))))); } }
+                1 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(*entry);
+                    }
+                }
+                2 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(*entry));
+                    }
+                }
+                3 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(perm_at!(*entry)));
+                    }
+                }
+                4 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(perm_at!(perm_at!(*entry))));
+                    }
+                }
+                5 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(perm_at!(perm_at!(perm_at!(*entry)))));
+                    }
+                }
                 _ => unreachable!(),
             }
         } else if power <= 19 {
             // Precompute permutation^3 into workperm_a
             for vertex_index in 0..permutation_length {
                 let cubed_value = perm_at!(perm_at!(perm_at!(vertex_index as u32)));
-                unsafe { *workperm_a.get_unchecked_mut(vertex_index) = cubed_value; }
+                unsafe {
+                    *workperm_a.get_unchecked_mut(vertex_index) = cubed_value;
+                }
             }
             // Apply in chunks of 6
             while power >= 6 {
-                for entry in working_permutation.iter_mut() { *entry = perm_a_at!(perm_a_at!(*entry)); }
+                for entry in working_permutation.iter_mut() {
+                    *entry = perm_a_at!(perm_a_at!(*entry));
+                }
                 power -= 6;
             }
             match power {
                 0 => {}
-                1 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(*entry); } }
-                2 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(*entry)); } }
-                3 => { for entry in working_permutation.iter_mut() { *entry = perm_a_at!(*entry); } }
-                4 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_a_at!(*entry)); } }
-                5 => { for entry in working_permutation.iter_mut() { *entry = perm_at!(perm_at!(perm_a_at!(*entry))); } }
+                1 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(*entry);
+                    }
+                }
+                2 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(*entry));
+                    }
+                }
+                3 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_a_at!(*entry);
+                    }
+                }
+                4 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_a_at!(*entry));
+                    }
+                }
+                5 => {
+                    for entry in working_permutation.iter_mut() {
+                        *entry = perm_at!(perm_at!(perm_a_at!(*entry)));
+                    }
+                }
                 _ => unreachable!(),
             }
         } else {
@@ -275,30 +335,45 @@ impl SchreierSims {
             for vertex_index in 0..permutation_length {
                 let word_index = vertex_index / WB;
                 let bit_index = vertex_index % WB;
-                if (workset[word_index] & (1 << bit_index)) != 0 { continue; }
+                if (workset[word_index] & (1 << bit_index)) != 0 {
+                    continue;
+                }
                 if perm_at!(vertex_index as u32) == vertex_index as u32 {
-                    unsafe { *workperm_b.get_unchecked_mut(vertex_index) = vertex_index as u32; }
+                    unsafe {
+                        *workperm_b.get_unchecked_mut(vertex_index) = vertex_index as u32;
+                    }
                 } else {
                     let mut cycle_length = 1;
-                    unsafe { *workperm_a.get_unchecked_mut(0) = vertex_index as u32; }
+                    unsafe {
+                        *workperm_a.get_unchecked_mut(0) = vertex_index as u32;
+                    }
                     let mut cycle_cursor = perm_at!(vertex_index as u32) as usize;
                     while cycle_cursor != vertex_index {
-                        unsafe { *workperm_a.get_unchecked_mut(cycle_length) = cycle_cursor as u32; }
+                        unsafe {
+                            *workperm_a.get_unchecked_mut(cycle_length) = cycle_cursor as u32;
+                        }
                         cycle_length += 1;
                         workset[cycle_cursor / WB] |= 1 << (cycle_cursor % WB);
                         cycle_cursor = perm_at!(cycle_cursor as u32) as usize;
                     }
                     let mut rotated_offset = (power as usize) % cycle_length;
                     for cycle_position in 0..cycle_length {
-                        let original_vertex = unsafe { *workperm_a.get_unchecked(cycle_position) } as usize;
+                        let original_vertex =
+                            unsafe { *workperm_a.get_unchecked(cycle_position) } as usize;
                         let shifted_value = unsafe { *workperm_a.get_unchecked(rotated_offset) };
-                        unsafe { *workperm_b.get_unchecked_mut(original_vertex) = shifted_value; }
+                        unsafe {
+                            *workperm_b.get_unchecked_mut(original_vertex) = shifted_value;
+                        }
                         rotated_offset += 1;
-                        if rotated_offset == cycle_length { rotated_offset = 0; }
+                        if rotated_offset == cycle_length {
+                            rotated_offset = 0;
+                        }
                     }
                 }
             }
-            for entry in working_permutation.iter_mut() { *entry = perm_b_at!(*entry); }
+            for entry in working_permutation.iter_mut() {
+                *entry = perm_b_at!(*entry);
+            }
         }
     }
 
@@ -384,16 +459,27 @@ impl SchreierSims {
             // 2. Transversal "Hole Filling" Logic
             // SAFETY: vertex_index < vertex_count, working_permutation[vertex_index] < vertex_count, transversal.len() = vertex_count
             for vertex_index in 0..vertex_count {
-                let mapped_vertex = unsafe { *self.context.working_permutation.get_unchecked(vertex_index) } as usize;
-                if unsafe { *self.chain[level_index].transversal.get_unchecked(vertex_index) } != PermId::NONE
-                    && unsafe { *self.chain[level_index].transversal.get_unchecked(mapped_vertex) } == PermId::NONE
+                let mapped_vertex =
+                    unsafe { *self.context.working_permutation.get_unchecked(vertex_index) }
+                        as usize;
+                if unsafe {
+                    *self.chain[level_index]
+                        .transversal
+                        .get_unchecked(vertex_index)
+                } != PermId::NONE
+                    && unsafe {
+                        *self.chain[level_index]
+                            .transversal
+                            .get_unchecked(mapped_vertex)
+                    } == PermId::NONE
                 {
                     changed = true;
 
                     // If we haven't officially added this working_permutation to our storage, do it now
                     if current_perm_id.is_none() {
                         let new_perm_id = self.arena.alloc(&self.context.working_permutation);
-                        self.essential.resize(self.arena.data.len() / vertex_count, false);
+                        self.essential
+                            .resize(self.arena.data.len() / vertex_count, false);
                         self.essential[new_perm_id.0 as usize] = !ingroup;
                         self.generators.push(new_perm_id);
                         current_perm_id = Some(new_perm_id);
@@ -404,19 +490,41 @@ impl SchreierSims {
                     // SAFETY: orbit_cursor < vertex_count throughout (permutation image of valid vertex)
                     let mut power_needed = 0;
                     let mut orbit_cursor = mapped_vertex;
-                    while unsafe { *self.chain[level_index].transversal.get_unchecked(orbit_cursor) } == PermId::NONE {
+                    while unsafe {
+                        *self.chain[level_index]
+                            .transversal
+                            .get_unchecked(orbit_cursor)
+                    } == PermId::NONE
+                    {
                         power_needed += 1;
-                        orbit_cursor = unsafe { *self.context.working_permutation.get_unchecked(orbit_cursor) } as usize;
+                        orbit_cursor = unsafe {
+                            *self.context.working_permutation.get_unchecked(orbit_cursor)
+                        } as usize;
                     }
 
                     // 2. Fill the path backward with the calculated powers
                     orbit_cursor = mapped_vertex;
                     let resolved_perm_id = current_perm_id.unwrap();
-                    while unsafe { *self.chain[level_index].transversal.get_unchecked(orbit_cursor) } == PermId::NONE {
-                        unsafe { *self.chain[level_index].transversal.get_unchecked_mut(orbit_cursor) = resolved_perm_id; }
-                        unsafe { *self.chain[level_index].powers.get_unchecked_mut(orbit_cursor) = power_needed; }
+                    while unsafe {
+                        *self.chain[level_index]
+                            .transversal
+                            .get_unchecked(orbit_cursor)
+                    } == PermId::NONE
+                    {
+                        unsafe {
+                            *self.chain[level_index]
+                                .transversal
+                                .get_unchecked_mut(orbit_cursor) = resolved_perm_id;
+                        }
+                        unsafe {
+                            *self.chain[level_index]
+                                .powers
+                                .get_unchecked_mut(orbit_cursor) = power_needed;
+                        }
                         power_needed -= 1;
-                        orbit_cursor = unsafe { *self.context.working_permutation.get_unchecked(orbit_cursor) } as usize;
+                        orbit_cursor = unsafe {
+                            *self.context.working_permutation.get_unchecked(orbit_cursor)
+                        } as usize;
                     }
                 }
             }
@@ -425,16 +533,26 @@ impl SchreierSims {
 
             while current_image != fixed_point_index {
                 // SAFETY: current_image < vertex_count, transversal/powers have len = vertex_count
-                let transversal_id = unsafe { *self.chain[level_index].transversal.get_unchecked(current_image) };
+                let transversal_id = unsafe {
+                    *self.chain[level_index]
+                        .transversal
+                        .get_unchecked(current_image)
+                };
                 debug_assert!(transversal_id != PermId::NONE && transversal_id != PermId::IDENTITY);
-                let transversal_power = unsafe { *self.chain[level_index].powers.get_unchecked(current_image) };
+                let transversal_power =
+                    unsafe { *self.chain[level_index].powers.get_unchecked(current_image) };
 
                 // Read out of arena before splitting context's fields below, or the
                 // borrow checker rejects the simultaneous borrows.
                 let transversal_permutation = self.arena.get(transversal_id);
 
                 // Borrow split the context arrays safely
-                let (working_permutation_slice, working_permutation_a_slice, working_permutation_b_slice, working_set2_slice) = (
+                let (
+                    working_permutation_slice,
+                    working_permutation_a_slice,
+                    working_permutation_b_slice,
+                    working_set2_slice,
+                ) = (
                     &mut self.context.working_permutation,
                     &mut self.context.working_permutation_a,
                     &mut self.context.working_permutation_b,
@@ -442,10 +560,22 @@ impl SchreierSims {
                 );
 
                 // O(1) mathematical jump back to the fixed point!
-                Self::apply_perm(working_permutation_slice, transversal_permutation, transversal_power, working_permutation_a_slice, working_permutation_b_slice, working_set2_slice);
+                Self::apply_perm(
+                    working_permutation_slice,
+                    transversal_permutation,
+                    transversal_power,
+                    working_permutation_a_slice,
+                    working_permutation_b_slice,
+                    working_set2_slice,
+                );
                 self.context.mult_count += 1;
                 // SAFETY: fixed_point_index < vertex_count, working_permutation[fixed_point_index] < vertex_count
-                current_image = unsafe { *self.context.working_permutation.get_unchecked(fixed_point_index) } as usize;
+                current_image = unsafe {
+                    *self
+                        .context
+                        .working_permutation
+                        .get_unchecked(fixed_point_index)
+                } as usize;
             }
             // 3. Stripping happens above by repeatedly composing with the transversal element.
         }
@@ -454,7 +584,8 @@ impl SchreierSims {
             // Store the original generator, as in nauty: the stripped residue
             // need not generate the same group without its transversal factors.
             let id = self.arena.alloc(permutation);
-            self.essential.resize(self.arena.data.len() / vertex_count, false);
+            self.essential
+                .resize(self.arena.data.len() / vertex_count, false);
             self.essential[id.0 as usize] = true;
             self.generators.push(id);
             changed = true;
@@ -480,7 +611,8 @@ impl SchreierSims {
         let mut working_permutation2 = std::mem::take(&mut self.context.working_permutation2);
 
         // 2. Simulate Nauty's random walk on the linked list.
-        let mut generator_index = (self.random_generator.next_random() % 17) % self.generators.len();
+        let mut generator_index =
+            (self.random_generator.next_random() % 17) % self.generators.len();
 
         let first_generator_id = self.generators[generator_index];
         let first_generator = self.arena.get(first_generator_id);
@@ -494,7 +626,8 @@ impl SchreierSims {
             let word_length = 1 + self.random_generator.next_random() % 3;
 
             for _ in 0..word_length {
-                generator_index = (generator_index + self.random_generator.next_random() % 17) % self.generators.len();
+                generator_index = (generator_index + self.random_generator.next_random() % 17)
+                    % self.generators.len();
                 let generator_id = self.generators[generator_index];
 
                 // Get the generator slice from the arena
@@ -502,8 +635,12 @@ impl SchreierSims {
 
                 // SAFETY: working_permutation2[vertex_index] < vertex_count = generator.len()
                 for vertex_index in 0..vertex_count {
-                    let current_image = unsafe { *working_permutation2.get_unchecked(vertex_index) } as usize;
-                    unsafe { *working_permutation2.get_unchecked_mut(vertex_index) = *generator.get_unchecked(current_image); }
+                    let current_image =
+                        unsafe { *working_permutation2.get_unchecked(vertex_index) } as usize;
+                    unsafe {
+                        *working_permutation2.get_unchecked_mut(vertex_index) =
+                            *generator.get_unchecked(current_image);
+                    }
                 }
             }
 
@@ -540,16 +677,24 @@ impl SchreierSims {
                 root_of_vertex = unsafe { *orbits.get_unchecked(root_of_vertex) } as usize;
             }
             let mapped_vertex = unsafe { *permutation.get_unchecked(vertex_index) } as usize;
-            let mut root_of_mapped_vertex = unsafe { *orbits.get_unchecked(mapped_vertex) } as usize;
-            while unsafe { *orbits.get_unchecked(root_of_mapped_vertex) } as usize != root_of_mapped_vertex {
-                root_of_mapped_vertex = unsafe { *orbits.get_unchecked(root_of_mapped_vertex) } as usize;
+            let mut root_of_mapped_vertex =
+                unsafe { *orbits.get_unchecked(mapped_vertex) } as usize;
+            while unsafe { *orbits.get_unchecked(root_of_mapped_vertex) } as usize
+                != root_of_mapped_vertex
+            {
+                root_of_mapped_vertex =
+                    unsafe { *orbits.get_unchecked(root_of_mapped_vertex) } as usize;
             }
             if root_of_vertex != root_of_mapped_vertex {
                 changed = true;
                 if root_of_vertex < root_of_mapped_vertex {
-                    unsafe { *orbits.get_unchecked_mut(root_of_mapped_vertex) = root_of_vertex as u32; }
+                    unsafe {
+                        *orbits.get_unchecked_mut(root_of_mapped_vertex) = root_of_vertex as u32;
+                    }
                 } else {
-                    unsafe { *orbits.get_unchecked_mut(root_of_vertex) = root_of_mapped_vertex as u32; }
+                    unsafe {
+                        *orbits.get_unchecked_mut(root_of_vertex) = root_of_mapped_vertex as u32;
+                    }
                 }
             }
         }
@@ -557,7 +702,9 @@ impl SchreierSims {
         if changed {
             for vertex_index in 0..vertex_count {
                 let root_value = unsafe { *orbits.get_unchecked(vertex_index) } as usize;
-                unsafe { *orbits.get_unchecked_mut(vertex_index) = *orbits.get_unchecked(root_value); }
+                unsafe {
+                    *orbits.get_unchecked_mut(vertex_index) = *orbits.get_unchecked(root_value);
+                }
             }
         }
 
@@ -581,11 +728,15 @@ impl SchreierSims {
     /// Random expansion can miss stabilizer elements, which only reduces pruning.
     pub fn prune_set(&mut self, fixed_points: &[usize], cell: &mut [usize]) {
         let n = self.number_of_vertices;
-        self.context.working_set.copy_from_slice(&fixed_points[..n.div_ceil(W)]);
+        self.context
+            .working_set
+            .copy_from_slice(&fixed_points[..n.div_ceil(W)]);
         let mut depth = 0;
         while self.chain[depth].fixed_point != u32::MAX {
             let point = self.chain[depth].fixed_point as usize;
-            if !self.context.working_set.is_bit_set(point) { break; }
+            if !self.context.working_set.is_bit_set(point) {
+                break;
+            }
             self.context.working_set.unset_bit(point);
             depth += 1;
         }
@@ -604,7 +755,9 @@ impl SchreierSims {
                 }
                 let level = &mut self.chain[depth];
                 level.fixed_point = u32::MAX;
-                for (v, orbit) in level.orbits.iter_mut().enumerate() { *orbit = v as u32; }
+                for (v, orbit) in level.orbits.iter_mut().enumerate() {
+                    *orbit = v as u32;
+                }
                 match self.context.working_set.next_set_bit(point + 1) {
                     Some(next) => point = next,
                     None => break,
@@ -621,15 +774,21 @@ impl SchreierSims {
                 }
             }
             self.generators.retain(|&id| {
-                if self.retained[id.0 as usize] { true }
-                else { self.arena.free(id); false }
+                if self.retained[id.0 as usize] {
+                    true
+                } else {
+                    self.arena.free(id);
+                    false
+                }
             });
             self.expand_schreier();
         }
         let orbits = &self.chain[depth].orbits;
         let mut next = cell.next_set_bit(0);
         while let Some(v) = next {
-            if orbits[v] != v as u32 { cell.unset_bit(v); }
+            if orbits[v] != v as u32 {
+                cell.unset_bit(v);
+            }
             next = cell.next_set_bit(v + 1);
         }
     }
@@ -647,7 +806,9 @@ mod tests {
         while i < group.len() {
             for g in generators {
                 let p: Vec<_> = group[i].iter().map(|&v| g[v as usize]).collect();
-                if seen.insert(p.clone()) { group.push(p); }
+                if seen.insert(p.clone()) {
+                    group.push(p);
+                }
             }
             i += 1;
         }
@@ -664,7 +825,9 @@ mod tests {
                 let mut generators = Vec::new();
                 for _ in 0..3 {
                     let mut g: Vec<_> = (0..n as u32).collect();
-                    for i in 1..n { g.swap(i, rng.next_random() % (i + 1)); }
+                    for i in 1..n {
+                        g.swap(i, rng.next_random() % (i + 1));
+                    }
                     chain.add_generator(&g);
                     generators.push(g);
                     let group = closure(&generators, n);
@@ -674,14 +837,21 @@ mod tests {
                         let mut cell = fixed.clone();
                         for v in 0..n {
                             cell.set_bit(v);
-                            if mask & (1 << v) != 0 { fixed.set_bit(v); }
+                            if mask & (1 << v) != 0 {
+                                fixed.set_bit(v);
+                            }
                         }
                         chain.prune_set(&fixed, &mut cell);
                         for v in 0..n {
                             if !cell.is_bit_set(v) {
-                                assert!(group.iter().any(|p| {
-                                    p[v] < v as u32 && (0..n).all(|w| mask & (1 << w) == 0 || p[w] == w as u32)
-                                }), "unsound pruning: n={n}, mask={mask}, v={v}");
+                                assert!(
+                                    group.iter().any(|p| {
+                                        p[v] < v as u32
+                                            && (0..n)
+                                                .all(|w| mask & (1 << w) == 0 || p[w] == w as u32)
+                                    }),
+                                    "unsound pruning: n={n}, mask={mask}, v={v}"
+                                );
                             }
                         }
                     }
@@ -699,7 +869,9 @@ mod tests {
         fixed.set_bit(0);
         fixed.set_bit(2);
         let mut cell = vec![0usize];
-        for v in [1, 3, 4, 5] { cell.set_bit(v); }
+        for v in [1, 3, 4, 5] {
+            cell.set_bit(v);
+        }
         chain.prune_set(&fixed, &mut cell);
         assert_eq!(cell, vec![1usize << 62]);
         assert!(chain.context.mult_count > 0);
@@ -714,11 +886,18 @@ mod tests {
             let mut actual: Vec<_> = (0..n as u32).rev().collect();
             let mut expected = actual.clone();
             for _ in 0..power {
-                for v in &mut expected { *v = permutation[*v as usize]; }
+                for v in &mut expected {
+                    *v = permutation[*v as usize];
+                }
             }
-            SchreierSims::apply_perm(&mut actual, &permutation, power,
-                &mut context.working_permutation_a, &mut context.working_permutation_b,
-                &mut context.working_set2);
+            SchreierSims::apply_perm(
+                &mut actual,
+                &permutation,
+                power,
+                &mut context.working_permutation_a,
+                &mut context.working_permutation_b,
+                &mut context.working_set2,
+            );
             assert_eq!(actual, expected);
         }
     }

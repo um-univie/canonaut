@@ -25,10 +25,14 @@
 //!
 //! | Module | Purpose |
 //! |--------|---------|
-//! [`structs`] | Public types: [`structs::CanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::Statistics`] |
-//! [`graph6`] | graph6 file format parser (sparse6/digraph6 are rejected) |
-//! [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
-//! [`structs::bitset`] | [`structs::BitSetOpsMSB0`] trait — MSB-0 bitset operations on `[usize]` |
+//! | [`structs`] | Graphs and managers: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::ValidatedGraph`], [`structs::ValidatedSparseGraph`], [`structs::Statistics`] |
+//! | [`enumerate`] | Streaming enumeration of nonisomorphic simple undirected graphs (a port of nauty's `geng`) |
+//! | [`group`] | Permutation groups from generators: order, membership, element enumeration |
+//! | [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
+//! | [`generators`] | Deterministic test graphs: cycles, paths, random, CFI, Hadamard, Paley |
+//! | [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
+//! | [`structs::bitset`] | [`structs::BitSetOpsMSB0`]: MSB-0 bitset operations on `[usize]` |
+//! | [`io`] | Deprecated C stdio shims, to be removed in 2.0 |
 
 // The core search routines mirror nauty's C entry points (`nauty()`,
 // `refine()`, `targetcell()`, …) argument-for-argument so that the port can be
@@ -37,25 +41,20 @@
 // likewise a direct translation of nauty's `dispatchvec` function pointers.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
-// Internal kernels assume invariants established by the manager. Some unused
-// nauty port helpers are retained for reference, but are not part of the API.
-#[allow(dead_code)]
 pub(crate) mod bit_ops;
+pub(crate) mod consts;
+pub mod enumerate;
 pub mod generators;
 pub mod graph6;
-#[allow(dead_code)]
-pub(crate) mod simd_ops;
-pub(crate) mod consts;
+pub mod group;
 pub mod io;
-#[allow(dead_code)]
 pub(crate) mod refine;
-#[allow(dead_code)]
 pub(crate) mod rng;
-#[allow(dead_code)]
-pub(crate) mod support;
-#[allow(dead_code)]
 pub(crate) mod search;
+pub(crate) mod simd_ops;
+pub(crate) mod sparse;
 pub mod structs;
+pub(crate) mod support;
 pub mod utilities;
 
 #[cfg(test)]

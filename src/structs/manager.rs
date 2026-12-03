@@ -5,10 +5,11 @@
 //! Search options and working contexts are internal implementation details.
 
 use crate::consts::ALGORITHM_INFINITY;
+use crate::group::PermutationGroup;
 use crate::io::OutputStream;
 use crate::refine::DISPATCH_GRAPH;
 use crate::refine::GraphContext;
-use crate::search::canonicalize;
+use crate::search::{AutomorphismObserver, canonicalize_observed};
 use crate::structs::{
     graph::{DenseGraph, ValidatedGraph},
     schreier_arena::SchreierSims,
@@ -77,7 +78,20 @@ pub(crate) struct AlgorithmContext {
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     /// Vertex-invariant procedure for pruning the search tree.
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32) -> (),
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            u32,
+            u32,
+            &mut [u32],
+            u32,
+            bool,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
     >,
     /// Output stream for automorphism/marker output.
     pub outfile: OutputStream,
@@ -256,7 +270,7 @@ impl AlgorithmContext {
 #[repr(C)]
 #[allow(dead_code)]
 pub(crate) struct DispatchVec {
-    pub is_automorphism: Option<fn(&[usize], &[u32], bool, u32, u32) -> bool>,
+    pub is_automorphism: Option<fn(&[usize], &[u32], bool, u32, u32, &mut GraphContext) -> bool>,
     pub test_canonical_labeling:
         Option<fn(&[usize], &[usize], &mut [u32], &mut u32, u32, u32, &mut GraphContext) -> i32>,
     pub update_canonical_graph:
@@ -442,7 +456,20 @@ pub(crate) struct CanonautOptions {
     pub user_canonical_procedure:
         Option<fn(&[usize], &mut [u32], &mut [usize], usize, u32, u32, u32) -> u32>,
     pub invariant_procedure: Option<
-        fn(&[usize], &mut [u32], &mut [u32], i32, u32, u32, &mut [u32], u32, bool, u32, u32) -> (),
+        fn(
+            &[usize],
+            &mut [u32],
+            &mut [u32],
+            i32,
+            u32,
+            u32,
+            &mut [u32],
+            u32,
+            bool,
+            u32,
+            u32,
+            &mut GraphContext,
+        ) -> (),
     >,
     pub target_cell_level: i32,
     pub min_invariant_level: i32,
@@ -450,7 +477,6 @@ pub(crate) struct CanonautOptions {
     pub invariant_argument: u32,
     pub dispatch: DispatchVec,
     pub schreier: bool,
-    pub extra_options: *mut std::ffi::c_void,
     pub algorithm_context: AlgorithmContext,
 }
 
@@ -477,8 +503,6 @@ impl Default for CanonautOptions {
             invariant_argument: 0,
             dispatch: DISPATCH_GRAPH,
             schreier: false,
-            extra_options: std::ptr::null() as *const std::os::raw::c_void
-                as *mut std::os::raw::c_void,
             algorithm_context: AlgorithmContext::default(),
         }
     }
@@ -521,6 +545,11 @@ pub struct CanonautManager {
     options: CanonautOptions,
     statistics: Statistics,
     graph_context: GraphContext,
+    /// Digraph mode chosen with [`with_digraph`](Self::with_digraph). Raw
+    /// adjacency entry points use it; [`DenseGraph`] entry points use the
+    /// graph's own directedness. `options.digraph` is set per call from one
+    /// or the other, so neither leaks into later calls.
+    digraph: bool,
 }
 
 impl CanonautManager {
@@ -550,6 +579,7 @@ impl CanonautManager {
             options,
             statistics: Statistics::new(),
             graph_context,
+            digraph: false,
         }
     }
 
@@ -572,7 +602,7 @@ impl CanonautManager {
     /// Treats input graphs as digraphs: row `v`, bit `w` means the arc `v → w`.
     /// The adjacency matrix is not assumed to be symmetric.
     pub fn with_digraph(mut self) -> Self {
-        self.options.digraph = true;
+        self.digraph = true;
         self
     }
 
@@ -590,6 +620,10 @@ impl CanonautManager {
     }
 
     /// No-op; retained for API compatibility.
+    #[deprecated(
+        since = "1.2.0",
+        note = "does nothing; `CanonautManager::new` sizes the buffers"
+    )]
     pub fn preallocate(&mut self, _max_number_of_vertices: usize) {}
 
     /// Grows output buffers to fit a graph of `number_of_vertices` × `words_per_vertex`.
@@ -680,20 +714,33 @@ impl CanonautManager {
     /// Like [`canonize`](Self::canonize), using a previously validated immutable
     /// adjacency view. No input scan or dimension inference is repeated.
     pub fn canonize_validated(&mut self, graph: &ValidatedGraph<'_>) {
-        self.run(graph, None);
+        self.run(graph, None, self.digraph);
     }
 
     /// Like [`canonize_with_colors`](Self::canonize_with_colors), without
     /// revalidating the adjacency. `colors.len()` must equal the graph order.
     pub fn canonize_validated_with_colors(&mut self, graph: &ValidatedGraph<'_>, colors: &[u32]) {
-        self.run(graph, Some(colors));
+        self.run(graph, Some(colors), self.digraph);
     }
 
-    fn run(
+    fn run(&mut self, graph: &ValidatedGraph<'_>, colors: Option<&[u32]>, digraph: bool) {
+        self.run_observed(graph, colors, digraph, &mut ());
+    }
+
+    /// Digraph mode for a [`DenseGraph`]: its own directedness, with loops
+    /// forcing digraph mode as nauty requires.
+    fn graph_digraph(graph: &DenseGraph) -> bool {
+        graph.is_directed() || graph.has_loops()
+    }
+
+    fn run_observed<O: AutomorphismObserver>(
         &mut self,
         graph: &ValidatedGraph<'_>,
         colors: Option<&[u32]>,
+        digraph: bool,
+        observer: &mut O,
     ) {
+        self.options.digraph = digraph;
         // Dimensions and padding were checked at the public input boundary.
         let number_of_vertices = graph.number_of_vertices;
         let words_per_vertex = graph.words_per_vertex;
@@ -729,7 +776,7 @@ impl CanonautManager {
 
         // Pass an empty workspace slice — algorithm_context.workspace is pre-sized by
         // ensure_capacity (called inside canonicalize) and reused across calls.
-        canonicalize(
+        canonicalize_observed::<false, O>(
             graph.adjacency,
             &mut self.labeling,
             &mut self.partition,
@@ -742,7 +789,139 @@ impl CanonautManager {
             number_of_vertices as u32,
             canonical_graph,
             &mut self.graph_context,
+            observer,
         );
+    }
+
+    /// Like [`canonize_graph`](Self::canonize_graph), and passes every
+    /// automorphism generator to `on_generator` as it is found.
+    ///
+    /// The closure may capture and mutate state, unlike the function pointer
+    /// given to [`with_automorphism_callback`](Self::with_automorphism_callback),
+    /// which is also still called. The slice has the graph order as its length,
+    /// maps vertex `v` to `permutation[v]`, and is only valid during the call.
+    /// For the whole group rather than its generators, see
+    /// [`automorphism_group_of_graph`](Self::automorphism_group_of_graph).
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut path = DenseGraph::new(3);
+    /// path.add_edge(0, 1);
+    /// path.add_edge(1, 2);
+    /// let mut generators = Vec::new();
+    /// CanonautManager::new(3)
+    ///     .canonize_graph_with_generators(&path, |p| generators.push(p.to_vec()));
+    /// assert_eq!(generators, vec![vec![2, 1, 0]]);
+    /// ```
+    pub fn canonize_graph_with_generators(
+        &mut self,
+        graph: &DenseGraph,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
+        self.run_observed(
+            &validated,
+            graph.colors(),
+            Self::graph_digraph(graph),
+            &mut on_generator,
+        );
+    }
+
+    /// Like [`canonize_validated`](Self::canonize_validated) or, with
+    /// `colors`, [`canonize_validated_with_colors`](Self::canonize_validated_with_colors),
+    /// and passes every automorphism generator to `on_generator`, as in
+    /// [`canonize_graph_with_generators`](Self::canonize_graph_with_generators).
+    pub fn canonize_validated_with_generators(
+        &mut self,
+        graph: &ValidatedGraph<'_>,
+        colors: Option<&[u32]>,
+        mut on_generator: impl FnMut(&[u32]),
+    ) {
+        self.run_observed(graph, colors, self.digraph, &mut on_generator);
+    }
+
+    /// The full automorphism group of `graph`, optionally restricted to
+    /// automorphisms preserving the vertex colouring `colors` (as in
+    /// [`canonize_with_colors`](Self::canonize_with_colors)).
+    ///
+    /// Runs one canonization, so [`statistics`](Self::statistics),
+    /// [`orbits`](Self::orbits) and, if enabled, the canonical graph are
+    /// updated as by `canonize`. The generators nauty finds are passed to
+    /// [`PermutationGroup::from_generators`], which can then report the
+    /// order exactly and enumerate every element.
+    ///
+    /// # Panics
+    ///
+    /// As [`canonize`](Self::canonize) and
+    /// [`canonize_with_colors`](Self::canonize_with_colors).
+    pub fn automorphism_group(
+        &mut self,
+        graph: &[usize],
+        colors: Option<&[u32]>,
+    ) -> PermutationGroup {
+        let validated = match colors {
+            Some(colors) => {
+                assert_eq!(
+                    graph.len(),
+                    colors.len() * words_needed(colors.len()),
+                    "colors.len() must equal the vertex count implied by graph.len()"
+                );
+                ValidatedGraph::with_order(graph, colors.len())
+            }
+            None => ValidatedGraph::new(graph),
+        };
+        self.group_of(&validated, colors, self.digraph)
+    }
+
+    /// Like [`automorphism_group`](Self::automorphism_group) for a
+    /// [`DenseGraph`], using its attached colouring if any; digraph mode
+    /// follows the graph as in [`canonize_graph`](Self::canonize_graph).
+    pub fn automorphism_group_of_graph(&mut self, graph: &DenseGraph) -> PermutationGroup {
+        let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
+        self.group_of(&validated, graph.colors(), Self::graph_digraph(graph))
+    }
+
+    fn group_of(
+        &mut self,
+        graph: &ValidatedGraph<'_>,
+        colors: Option<&[u32]>,
+        digraph: bool,
+    ) -> PermutationGroup {
+        struct Collect {
+            generators: Vec<Vec<u32>>,
+            levels: Vec<(u32, u32, usize)>,
+        }
+        impl AutomorphismObserver for Collect {
+            fn automorphism(&mut self, permutation: &[u32]) {
+                self.generators.push(permutation.to_vec());
+            }
+            fn level(&mut self, vertex: u32, orbit_size: u32) {
+                self.levels
+                    .push((vertex, orbit_size, self.generators.len()));
+            }
+        }
+        let mut collect = Collect {
+            generators: Vec::new(),
+            levels: Vec::new(),
+        };
+        self.run_observed(graph, colors, digraph, &mut collect);
+        let n = graph.number_of_vertices;
+        if collect.generators.is_empty() {
+            return PermutationGroup::from_generators(n, &[]);
+        }
+        // nauty's generators are strong for the first-path base, which gives
+        // the stabilizer chain directly, as naugroup builds it. The general
+        // construction is the fallback should that chain not check out.
+        PermutationGroup::from_first_path(n, collect.generators, &collect.levels)
+            .unwrap_or_else(|generators| PermutationGroup::from_generators(n, &generators))
     }
 
     /// Like [`canonize`](Self::canonize), but takes a [`DenseGraph`] directly
@@ -754,23 +933,25 @@ impl CanonautManager {
     /// this is a plain uncolored [`canonize`](Self::canonize).
     pub fn canonize_graph(&mut self, graph: &DenseGraph) {
         let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
-        assert_eq!(graph.words_per_vertex as usize, validated.words_per_vertex,
-            "DenseGraph row stride does not match the vertex count");
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.run(&validated, graph.colors());
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
+        self.run(&validated, graph.colors(), Self::graph_digraph(graph));
     }
 
     /// Like [`canonize_graph`](Self::canonize_graph), but with `colors` passed
-    /// explicitly — these are used instead of, and regardless of, any coloring
-    /// attached to `graph` via [`DenseGraph::set_colors`].  Use this to canonicalize
+    /// explicitly. They replace any coloring attached to `graph` with
+    /// [`DenseGraph::set_colors`].  Use this to canonicalize
     /// the same graph under several different colorings; see
     /// [`canonize_with_colors`](Self::canonize_with_colors).
     pub fn canonize_graph_with_colors(&mut self, graph: &DenseGraph, colors: &[u32]) {
         let validated = ValidatedGraph::with_order(&graph.adjacency, graph.number_of_vertices());
-        assert_eq!(graph.words_per_vertex as usize, validated.words_per_vertex,
-            "DenseGraph row stride does not match the vertex count");
-        self.options.digraph = graph.is_directed() || graph.has_loops();
-        self.run(&validated, Some(colors));
+        assert_eq!(
+            graph.words_per_vertex as usize, validated.words_per_vertex,
+            "DenseGraph row stride does not match the vertex count"
+        );
+        self.run(&validated, Some(colors), Self::graph_digraph(graph));
     }
 
     /// Like [`canonize`](Self::canonize), but with a vertex coloring (partition).
@@ -780,8 +961,8 @@ impl CanonautManager {
     /// each other by any automorphism, and the canonical form respects the coloring.
     /// `colors.len()` must equal the vertex count implied by `graph.len()`.
     ///
-    /// Only this call is colored — the next plain [`canonize`](Self::canonize) call
-    /// goes back to the trivial (uncolored) partition.
+    /// Only this call is colored; the next plain [`canonize`](Self::canonize) call
+    /// uses the trivial (uncolored) partition again.
     ///
     /// # Panics
     ///
@@ -795,5 +976,243 @@ impl CanonautManager {
         );
         let validated = ValidatedGraph::with_order(graph, colors.len());
         self.canonize_validated_with_colors(&validated, colors);
+    }
+}
+
+/// An isomorphism-class key for a [`DenseGraph`]: two graphs have equal keys
+/// exactly when they are isomorphic, as directed or undirected graphs and
+/// respecting vertex colours.
+///
+/// The key holds the order, whether the graph is directed, the canonical
+/// adjacency matrix and the colour of each vertex in canonical order. Colour
+/// values are fixed labels: an uncoloured graph has the same key as the same
+/// graph with every vertex coloured `0`. Keys implement [`Hash`] and [`Ord`],
+/// so they can index maps and sets of isomorphism classes. Like canonical
+/// forms, keys are stable across releases only as far as the dense canonical
+/// form is, and are not comparable with sparse canonical forms.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanonicalKey {
+    number_of_vertices: usize,
+    directed: bool,
+    colors: Vec<u32>,
+    adjacency: Vec<usize>,
+}
+
+impl CanonicalKey {
+    /// The number of vertices.
+    pub fn number_of_vertices(&self) -> usize {
+        self.number_of_vertices
+    }
+
+    /// Whether the graph is directed ([`DenseGraph::is_directed`]). Loops are
+    /// part of the adjacency, so they need no separate flag.
+    pub fn is_directed(&self) -> bool {
+        self.directed
+    }
+
+    /// Canonical adjacency, in the layout of [`CanonautManager::canonical_graph`].
+    pub fn adjacency(&self) -> &[usize] {
+        &self.adjacency
+    }
+
+    /// The colour of the vertex at each canonical position.
+    pub fn colors(&self) -> &[u32] {
+        &self.colors
+    }
+}
+
+impl CanonautManager {
+    /// The [`CanonicalKey`] of `graph`, using its attached colouring and
+    /// directedness as [`canonize_graph`](Self::canonize_graph) does.
+    ///
+    /// The canonical graph is computed for this call even if
+    /// [`with_canonization`](Self::with_canonization) was not set, and the
+    /// manager's other outputs are updated as by `canonize_graph`.
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut a = DenseGraph::new(3);
+    /// a.add_edge(0, 1);
+    /// a.add_edge(1, 2);
+    /// let mut b = DenseGraph::new(3);
+    /// b.add_edge(2, 0);
+    /// b.add_edge(0, 1);
+    /// let mut manager = CanonautManager::new(3);
+    /// assert_eq!(manager.canonical_key(&a), manager.canonical_key(&b));
+    /// b.set_colors(vec![1, 0, 0]); // colour the middle vertex of b
+    /// a.set_colors(vec![0, 0, 1]); // colour an end vertex of a
+    /// assert_ne!(manager.canonical_key(&a), manager.canonical_key(&b));
+    /// ```
+    pub fn canonical_key(&mut self, graph: &DenseGraph) -> CanonicalKey {
+        let get_canonical = std::mem::replace(&mut self.options.get_canonical, true);
+        self.canonize_graph(graph);
+        self.options.get_canonical = get_canonical;
+        let n = graph.number_of_vertices();
+        let colors = match graph.colors() {
+            Some(colors) => self.labeling[..n]
+                .iter()
+                .map(|&vertex| colors[vertex as usize])
+                .collect(),
+            None => vec![0; n],
+        };
+        CanonicalKey {
+            number_of_vertices: n,
+            directed: graph.is_directed(),
+            colors,
+            adjacency: self.canonical_graph[..n * words_needed(n)].to_vec(),
+        }
+    }
+
+    /// Whether `first` and `second` are isomorphic, respecting directedness
+    /// and attached vertex colours. Equivalent to comparing their
+    /// [`canonical_key`](Self::canonical_key)s, but returns early when the
+    /// orders, edge counts or colour multisets differ.
+    ///
+    /// ```
+    /// use canonaut::structs::{CanonautManager, DenseGraph};
+    /// let mut square = DenseGraph::new(4);
+    /// let mut star = DenseGraph::new(4);
+    /// for v in 0..4 {
+    ///     square.add_edge(v, (v + 1) % 4);
+    /// }
+    /// for v in 1..4 {
+    ///     star.add_edge(0, v);
+    /// }
+    /// let mut manager = CanonautManager::new(4);
+    /// assert!(manager.is_isomorphic(&square, &square.clone()));
+    /// assert!(!manager.is_isomorphic(&square, &star));
+    /// ```
+    pub fn is_isomorphic(&mut self, first: &DenseGraph, second: &DenseGraph) -> bool {
+        let n = first.number_of_vertices();
+        if n != second.number_of_vertices() || first.is_directed() != second.is_directed() {
+            return false;
+        }
+        let edges = |graph: &DenseGraph| -> u64 {
+            graph
+                .adjacency
+                .iter()
+                .map(|word| u64::from(word.count_ones()))
+                .sum()
+        };
+        if edges(first) != edges(second) {
+            return false;
+        }
+        let sorted_colors = |graph: &DenseGraph| {
+            let mut colors = graph.colors().map_or_else(|| vec![0; n], <[u32]>::to_vec);
+            colors.sort_unstable();
+            colors
+        };
+        if sorted_colors(first) != sorted_colors(second) {
+            return false;
+        }
+        self.canonical_key(first) == self.canonical_key(second)
+    }
+}
+
+#[cfg(test)]
+mod first_path_group_tests {
+    use super::*;
+    use crate::enumerate::{EnumerateOptions, GraphEnumerator};
+    use std::collections::BTreeSet;
+    use std::ops::ControlFlow;
+
+    struct Collect {
+        generators: Vec<Vec<u32>>,
+        levels: Vec<(u32, u32, usize)>,
+    }
+    impl AutomorphismObserver for Collect {
+        fn automorphism(&mut self, permutation: &[u32]) {
+            self.generators.push(permutation.to_vec());
+        }
+        fn level(&mut self, vertex: u32, orbit_size: u32) {
+            self.levels
+                .push((vertex, orbit_size, self.generators.len()));
+        }
+    }
+
+    /// The first-path chain is accepted for every graph through order 7,
+    /// plain and coloured, and lists the same elements as Schreier–Sims.
+    #[test]
+    fn first_path_chain_is_used_and_exact() {
+        // Miri interprets every step, so it checks only the smaller orders.
+        for n in 1..=if cfg!(miri) { 4 } else { 7 } {
+            let mut graphs = Vec::new();
+            GraphEnumerator::new(EnumerateOptions::new(n))
+                .unwrap()
+                .generate(|g| {
+                    graphs.push(g.adjacency().to_vec());
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+            let mut manager = CanonautManager::new(n);
+            for (index, graph) in graphs.iter().enumerate() {
+                for coloring in 0..3 {
+                    let colors: Vec<u32> = (0..n)
+                        .map(|v| match coloring {
+                            0 => 0,
+                            1 => (v % 2) as u32,
+                            _ => ((v * 5 + index) % 3) as u32,
+                        })
+                        .collect();
+                    let mut collect = Collect {
+                        generators: Vec::new(),
+                        levels: Vec::new(),
+                    };
+                    let validated = ValidatedGraph::with_order(graph, n);
+                    manager.run_observed(
+                        &validated,
+                        (coloring > 0).then_some(&colors[..]),
+                        false,
+                        &mut collect,
+                    );
+                    if collect.generators.is_empty() {
+                        continue;
+                    }
+                    let fast = PermutationGroup::from_first_path(
+                        n,
+                        collect.generators.clone(),
+                        &collect.levels,
+                    )
+                    .unwrap_or_else(|_| {
+                        panic!("chain rejected: n {n} graph {index} coloring {coloring}")
+                    });
+                    let slow = PermutationGroup::from_generators(n, &collect.generators);
+                    assert_eq!(fast.order(), slow.order());
+                    let a: BTreeSet<_> = fast.elements().into_iter().collect();
+                    let b: BTreeSet<_> = slow.elements().into_iter().collect();
+                    assert_eq!(a, b);
+                }
+            }
+        }
+        // Large symmetric families: the chain is accepted, with nauty's order.
+        use crate::generators::*;
+        for graph in [
+            generate_complete_graph(10),
+            generate_cycle_graph(16),
+            generate_paley_graph(29),
+            generate_cfi_graph(6, false),
+            generate_hadamard_graph(8),
+        ] {
+            let n = (1..=4096)
+                .find(|&n| n * words_needed(n) == graph.len())
+                .unwrap();
+            let mut manager = CanonautManager::new(n);
+            let mut collect = Collect {
+                generators: Vec::new(),
+                levels: Vec::new(),
+            };
+            manager.run_observed(
+                &ValidatedGraph::with_order(&graph, n),
+                None,
+                false,
+                &mut collect,
+            );
+            let fast = PermutationGroup::from_first_path(n, collect.generators, &collect.levels)
+                .unwrap_or_else(|_| panic!("chain rejected"));
+            let stats = manager.statistics();
+            let nauty = stats.group_size1 * 10f64.powi(stats.group_size2 as i32);
+            let order = fast.order().unwrap() as f64;
+            assert!((order - nauty).abs() <= 1e-9 * nauty, "{order} vs {nauty}");
+        }
     }
 }

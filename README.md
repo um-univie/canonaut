@@ -15,15 +15,32 @@
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg">
 </p>
 
-A safe, native Rust implementation of [nauty](https://pallini.di.uniroma1.it/) — McKay's algorithm for computing graph automorphism groups and canonical labelings.
+canonaut is a safe Rust implementation of McKay's
+[nauty](https://pallini.di.uniroma1.it/) algorithm. For a graph it computes
 
-Given a graph, `canonaut` finds:
-- **Canonical form** — a unique representative of the isomorphism class; two graphs are isomorphic iff their canonical forms are identical
-- **Automorphism group** — generators of the symmetry group, plus orbit information and group size
+- a canonical form: two graphs are isomorphic if and only if their canonical
+  forms are equal;
+- the automorphism group: generators, orbits and the group size.
 
-## `DenseGraph` — building a graph
+It also enumerates nonisomorphic graphs (a port of nauty's `geng`), reads and
+writes graph6, and computes full permutation groups.
 
-`DenseGraph` stores adjacency as a flat bit-matrix and tracks its own directedness and (optional) vertex coloring.
+## Installation
+
+```sh
+cargo add canonaut          # Rust library
+cargo install canonaut      # the canonaut-enum command-line tool
+pip install canonaut        # Python bindings
+```
+
+A plain build is pure Rust with no C dependencies. It also builds for 32-bit
+targets and `wasm32-unknown-unknown`, with the same canonical labelings as on
+64-bit targets.
+
+## Building a graph
+
+`DenseGraph` stores the adjacency matrix as bits, together with whether the
+graph is directed and an optional vertex coloring.
 
 ```rust
 use canonaut::structs::DenseGraph;
@@ -36,16 +53,15 @@ graph.add_edge(2, 3);
 graph.add_edge(3, 0);
 ```
 
-A graph's directedness is fixed at construction: `DenseGraph::new` / `add_edge` for
-undirected graphs, `DenseGraph::new_directed` / `add_arc` for digraphs. Calling the
-wrong one of `add_edge`/`add_arc` panics rather than silently producing a malformed
-adjacency matrix.
+Directedness is fixed when the graph is created: use `DenseGraph::new` and
+`add_edge` for undirected graphs, `DenseGraph::new_directed` and `add_arc` for
+digraphs. Calling the wrong one of `add_edge` and `add_arc` panics.
 
-## `CanonautManager` — high-level API
+## Canonicalization
 
-`CanonautManager` owns all working buffers and reuses them across calls. Repeated calls, including colored calls, allocate nothing once buffer capacities and search depth have been warmed up. Allocation counts are checked by `src/bin/memcheck` and the allocation regression test; see `repro/`.
-
-### Canonicalization
+`CanonautManager` owns all working buffers and reuses them across calls. Once
+the buffers and search depth have grown to fit, repeated calls, colored or
+not, allocate nothing; a regression test checks this.
 
 ```rust
 use canonaut::structs::{CanonautManager, DenseGraph};
@@ -66,12 +82,11 @@ fn main() {
 }
 ```
 
-`canonize_graph` reads `graph.is_directed()` and configures digraph mode automatically —
-no separate builder call needed for digraphs.
+`canonize_graph` reads `graph.is_directed()` and sets digraph mode itself.
 
-### Automorphism group info
+### Automorphism group
 
-After `canonize_graph`, `statistics()` reports the group:
+After `canonize_graph`, `statistics()` describes the group:
 
 ```rust
 let stats = manager.statistics();
@@ -81,9 +96,10 @@ println!("orbits:     {}", stats.number_of_orbits);
 println!("generators: {}", stats.number_of_generators);
 ```
 
-### Batch canonicalization (reuse manager)
+### Many graphs
 
-Buffers are only resized when the graph order increases:
+A manager can be reused for any number of graphs. Its buffers are resized
+only when the order grows:
 
 ```rust
 let mut manager = CanonautManager::new(max_n).with_canonization();
@@ -95,29 +111,29 @@ for g in graph_database.iter() {
 
 ### Isomorphism testing
 
-Two graphs are isomorphic iff their canonical forms coincide:
+`is_isomorphic` compares two graphs by their canonical forms, taking
+directedness and attached colors into account. `canonical_key` returns a
+hashable key, for example to collect isomorphism classes in a set:
 
 ```rust
-let canon_g = {
-    let mut mgr = CanonautManager::new(n).with_canonization();
-    mgr.canonize_graph(&g);
-    mgr.canonical_graph.clone()
-};
-let canon_h = {
-    let mut mgr = CanonautManager::new(n).with_canonization();
-    mgr.canonize_graph(&h);
-    mgr.canonical_graph.clone()
-};
-assert_eq!(canon_g, canon_h); // isomorphic iff equal
+use std::collections::HashSet;
+
+let mut manager = CanonautManager::new(n);
+assert!(manager.is_isomorphic(&g, &h));
+
+let mut classes = HashSet::new();
+for graph in graph_database.iter() {
+    classes.insert(manager.canonical_key(graph)); // adjacency + canonical colors
+}
 ```
 
-### Vertex-colored (partitioned) canonicalization
+### Vertex colors
 
-Color values are fixed labels across graphs. Coloring constrains the search: vertices of different colors are never identified by
-an automorphism, and the canonical form respects the coloring. Attach a coloring to
-the graph itself with `set_colors` (picked up automatically by `canonize_graph`), or
-pass colors explicitly per call with `canonize_with_colors` / `canonize_graph_with_colors`
-to canonicalize the same graph under several different colorings.
+Colors are fixed labels that automorphisms must preserve: vertices of
+different colors are never mapped onto each other, and the canonical form
+respects the coloring. Attach colors to the graph with `set_colors`, which
+`canonize_graph` picks up, or pass them per call with `canonize_with_colors`
+or `canonize_graph_with_colors` to try several colorings of one graph.
 
 ```rust
 let mut path_p4 = DenseGraph::new(4); // 0-1-2-3
@@ -131,12 +147,12 @@ manager.canonize_graph(&path_p4);
 
 path_p4.set_colors(vec![0, 0, 1, 1]);
 manager.canonize_graph(&path_p4);
-// colored: 4 orbits, |Aut| = 1 (picked up automatically)
+// colored: 4 orbits, |Aut| = 1
 ```
 
-For colored isomorphism testing, compare both canonical adjacency and the
-canonical color sequence `colors[manager.labeling()[i] as usize]`. Adjacency alone
-does not encode coloring.
+The canonical adjacency matrix does not encode colors. `canonical_key` and
+`is_isomorphic` therefore also compare the canonical color sequence
+`colors[manager.labeling()[i] as usize]`.
 
 ### Directed graphs
 
@@ -154,8 +170,8 @@ println!("|Aut| = {}", manager.statistics().group_size1); // 4.0
 
 ### Automorphism generators
 
-Register a read-only callback with nauty's `userautomproc` argument order to receive
-every generator permutation found. Both slices have length `n`:
+A callback with the argument order of nauty's `userautomproc` receives every
+generator found. Both slices have length `n`:
 
 ```rust
 fn on_automorphism(generator_number: u32, perm: &[u32], orbits: &[u32], num_orbits: u32, stabvert: u32, n: u32) {
@@ -167,11 +183,173 @@ let mut manager = CanonautManager::new(4)
     .with_automorphism_callback(on_automorphism);
 ```
 
-## Low-level API
+To collect generators into local state, pass a closure instead. It receives
+the same permutations in the same order:
 
-Use `canonaut::structs::add_one_edge`/`add_one_arc` and `CanonautManager::canonize`
-directly when working with raw adjacency slices instead of `DenseGraph` — e.g. when
-integrating with `graph6` I/O (`canonaut::graph6`) or other external representations.
+```rust
+let mut generators: Vec<Vec<u32>> = Vec::new();
+manager.canonize_graph_with_generators(&g, |perm| generators.push(perm.to_vec()));
+```
+
+`canonize_validated_with_generators` and
+`SparseCanonautManager::canonize_graph_with_generators` also take colors.
+`automorphism_group_of_graph` returns the whole group as a `PermutationGroup`,
+with its exact order and its elements.
+
+Optional stabilizer pruning (`with_schreier()`) uses nauty's randomized
+Schreier method. Missing stabilizer elements only reduce pruning; results stay
+correct. It is off by default because its overhead can outweigh what it saves.
+
+## Sparse graphs
+
+`SparseCanonautManager` is a port of nauty 2.8.9's sparse backend. Input and
+canonical output take O(n + e) space, and no adjacency matrix is built. Like
+the dense manager, it reuses its buffers across calls.
+
+```rust
+use canonaut::structs::{SparseGraph, SparseCanonautManager};
+
+let graph = SparseGraph::from_edges(4, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+let mut manager = SparseCanonautManager::new(4).with_canonization();
+manager.canonize_graph(&graph);
+assert_eq!(manager.statistics().group_size1, 8.0);
+
+let colors = [0, 0, 1, 1];
+manager.canonize_graph_with_colors(&graph, &colors);
+```
+
+For digraphs, build the graph with `SparseGraph::from_arcs(n, &arcs)` and
+call `.with_digraph()` on the manager; sparse graphs store neither
+directedness nor colors. Undirected loops are allowed and switch on nauty's
+digraph checks. The constructors merge duplicate edges.
+
+A `SparseGraph` with hand-filled CSR fields is checked on every call:
+malformed rows, duplicate neighbors, weights and asymmetric undirected input
+are rejected, while unsorted rows and gaps between rows are accepted. To
+canonize the same graph many times, check and pack it once as a
+`ValidatedSparseGraph` and call `canonize_validated`.
+
+The manager has the same `labeling()`, `orbits()`, `statistics()`,
+`with_automorphism_callback()`, `with_schreier()` and `take_canonical_graph()`
+as the dense one. `canonical_graph()` builds the canonical graph on first
+request, so callers that only need the labeling, orbits or group never pay for
+it. Canonical sparse graphs have sorted neighbor lists and compare with `==`;
+for colored graphs, also compare `colors[labeling[i]]` in canonical order.
+
+Dense and sparse canonical forms of the same graph can differ, as in nauty,
+so use the same backend and options for both sides of a comparison or for
+stored keys. Traces, weighted graphs and sparse6 are not supported, and the
+Python bindings use the dense backend.
+
+## Enumerating graphs
+
+`GraphEnumerator` produces one graph from each isomorphism class of simple
+undirected graphs and streams them to a closure, without keeping them in
+memory. It is a port of nauty's `geng` and returns the same set of graphs.
+
+```rust
+use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
+use std::ops::ControlFlow;
+
+let mut options = EnumerateOptions::new(6);
+options.connected = true;
+let mut generator = GraphEnumerator::new(options).unwrap();
+let stats = generator.generate(|graph| {
+    // Borrowed adjacency: one MSB-first machine word per vertex.
+    // Copy it here to retain a graph, or call graph.write_graph6(&mut writer).
+    assert_eq!(graph.order(), 6);
+    ControlFlow::Continue(()) // Break(()) stops early
+}).unwrap();
+assert_eq!(stats.graphs, 112);
+```
+
+`EnumerateOptions` has inclusive bounds on edges and degrees (`min_edges`,
+`max_edges`, `min_degree`, `max_degree`), `connected`, `canonical` labeling,
+and the classes `triangle_free`, `square_free` (no 4-cycles) and `bipartite`.
+For other hereditary classes, `generate_pruned` takes the C original's
+`PREPRUNE` and `PRUNE` hooks. `count()` only counts. Each run returns the total and the
+number of graphs per edge count, and a generator can run again after it
+finishes or is stopped. Bounds that no graph meets give zero graphs; a lower
+bound above its upper bound is an error.
+
+The command-line tool `canonaut-enum` takes the C original's options:
+
+```sh
+canonaut-enum -c 8 > connected8.g6        # connected graphs on 8 vertices
+canonaut-enum -qu -d3 -D3 10              # count cubic graphs on 10 vertices
+canonaut-enum -l 7 8:12 > canonical7.g6   # 8 to 12 edges, canonically labeled
+```
+
+It supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, `-h`
+and `res/mod` (see `canonaut-enum --help`) and writes graph6, one graph per
+line. `-u` only counts and `-q` drops the summary on stderr. An edge argument
+`E` means exactly `E` edges and `MIN:MAX` is inclusive; `MIN:0` with `MIN > 0`
+means no upper bound, as in the C original.
+
+Orders 1 to 64 are supported on 64-bit targets and 1 to 32 on 32-bit
+targets. Graphs with more than half of all possible edges are generated as
+complements of sparser ones: the set of graphs is the same, but they carry
+complement labels unless `canonical` is set. Subset tables can grow
+exponentially, so they are checked against a budget, 256 MiB by default,
+before they are allocated. Raise it with `table_memory_limit` or
+`--table-memory-mib=N`, or lower the order or maximum degree. The restricted
+classes are enforced while candidate neighborhoods are enumerated, as in the
+C original. Sparse6 output and the C original's other classes are not
+implemented. Python has `canonaut.enumerate_graphs`.
+
+`res` and `modulus` split a request into disjoint parts that together give
+the whole output, like the C original's `res/mod` (the parts differ from C's).
+`GraphEnumerator` is `Send`, so the parts can run on separate threads:
+
+```rust
+let parts: u64 = 8;
+let total: u64 = std::thread::scope(|scope| {
+    let handles: Vec<_> = (0..parts)
+        .map(|res| {
+            let mut options = EnumerateOptions::new(10);
+            options.res = res;
+            options.modulus = parts;
+            scope.spawn(move || GraphEnumerator::new(options).unwrap().count().unwrap().graphs)
+        })
+        .collect();
+    handles.into_iter().map(|h| h.join().unwrap()).sum()
+});
+assert_eq!(total, 12_005_168);
+```
+
+```sh
+for r in 0 1 2 3; do canonaut-enum -q 11 $r/4 > part$r.g6 & done; wait
+```
+
+The output order can differ from the C original's.
+[Performance and validation](docs/performance.md) has timings and the
+comparisons with the C original.
+
+## graph6 files
+
+`graph6::Graph6Reader` reads `DenseGraph`s one at a time from any `BufRead`,
+so large enumeration outputs need not fit in memory. An invalid record gives an
+error with its line number, and reading continues with the next one.
+`graph6::write_graph6` writes a single record.
+
+```rust
+use canonaut::graph6::Graph6Reader;
+use std::collections::HashSet;
+use std::io::BufReader;
+
+let file = BufReader::new(std::fs::File::open("graphs.g6")?);
+let mut manager = CanonautManager::new(64);
+let mut classes = HashSet::new();
+for graph in Graph6Reader::new(file) {
+    classes.insert(manager.canonical_key(&graph?));
+}
+```
+
+## Raw adjacency matrices
+
+`CanonautManager::canonize` also accepts a flat adjacency bit matrix, built
+with `add_one_edge` and `add_one_arc`, when a graph comes from somewhere
+other than `DenseGraph`:
 
 ```rust
 use canonaut::structs::{CanonautManager, add_one_edge};
@@ -192,9 +370,9 @@ let canon = manager.take_canonical_graph();
 println!("{:?}", canon);
 ```
 
-Raw adjacency is checked for valid dimensions and zero padding before search.
-For repeated canonicalizations of the same graph, borrow a `ValidatedGraph`
-once to avoid repeating validation or inferring dimensions on each call:
+Each call checks the matrix's dimensions and that its padding bits are zero.
+To canonize the same matrix several times, wrap it once in a `ValidatedGraph`,
+which borrows it without copying:
 
 ```rust
 use canonaut::structs::{CanonautManager, ValidatedGraph};
@@ -207,128 +385,134 @@ let colors: Vec<u32> = (0..65).map(|v| v % 3).collect();
 manager.canonize_validated_with_colors(&graph, &colors);
 ```
 
-The view holds an immutable borrow, so its adjacency cannot change while it is
-in use. Configure directedness on the manager with `with_digraph()`, as with
-raw slices; this is also required for graphs with loops. Coloring is supplied
-per call. Search kernels do not perform additional validation.
+`ValidatedGraph::new` panics on malformed input; `ValidatedGraph::try_new`
+returns a `GraphError` instead, for data from untrusted sources. Since the
+view borrows the matrix, the matrix cannot change while the view exists.
+Directedness is set on the manager with `with_digraph()`, which graphs with
+loops also need, and colors are passed per call.
 
-## Key types
+`canonaut::generators` builds test graphs in this format, including the
+families that defeat refinement and so exercise the search itself:
+`generate_cfi_graph` (Cai–Fürer–Immerman, twisted or not),
+`generate_hadamard_graph` (Sylvester) and `generate_paley_graph`.
 
-| Type | Location | Purpose |
-|------|----------|---------|
-| `CanonautManager` | `canonaut::structs` | High-level manager; owns all buffers |
-| `DenseGraph` | `canonaut::structs` | Dense graph container (adjacency + directedness + coloring) |
-| `ValidatedGraph` | `canonaut::structs` | Immutable raw adjacency view; validates once for repeated searches |
-| `Statistics` | `canonaut::structs` | Output: group size, orbit count, search tree stats |
-| `add_one_edge` | `canonaut::structs` | Add undirected edge to a raw flat adjacency bitmatrix |
-| `add_one_arc` | `canonaut::structs` | Add directed edge (arc) to a raw flat adjacency bitmatrix |
-| `words_needed` | `canonaut::utilities` | Compute `m = ⌈n/word_bits⌉` |
+## Main types
 
-## Running tests
+| Type | Module | Purpose |
+|------|--------|---------|
+| `CanonautManager` | `canonaut::structs` | Dense canonicalization and automorphism groups |
+| `DenseGraph` | `canonaut::structs` | Adjacency matrix with directedness and colors |
+| `SparseGraph` | `canonaut::structs` | Adjacency lists, built from edges or arcs |
+| `SparseCanonautManager` | `canonaut::structs` | Sparse canonicalization and automorphism groups |
+| `ValidatedGraph` | `canonaut::structs` | Raw adjacency matrix checked once for repeated searches |
+| `ValidatedSparseGraph` | `canonaut::structs` | Sparse graph checked and packed once for repeated searches |
+| `GraphError` | `canonaut::structs` | Why `ValidatedGraph::try_new` rejected a matrix |
+| `CanonicalKey` | `canonaut::structs` | Hashable key: canonical adjacency and colors |
+| `Statistics` | `canonaut::structs` | Group size, orbit count and search statistics |
+| `PermutationGroup` | `canonaut::group` | Exact order, membership and elements from generators |
+| `GraphEnumerator`, `EnumerateOptions` | `canonaut::enumerate` | Enumeration of nonisomorphic graphs |
+| `Graph6Reader` | `canonaut::graph6` | graph6 reader with line numbers in errors |
+| `add_one_edge`, `add_one_arc` | `canonaut::structs` | Add an edge or arc to a raw adjacency matrix |
+| `words_needed` | `canonaut::utilities` | Words per row: `⌈n / usize::BITS⌉` |
 
-```sh
-cargo test
-```
-
-runs the library and regression tests without external tooling, including the
-committed `test_data/smoke/` corpus: 1 965 graphs (n = 9…129, sampled across
-every corpus below) whose canonical forms are compared byte-for-byte against
-pynauty reference output.
-
-The 28 ignored library tests compare against the *full* corpora, which are not
-committed (~125 MB) but regenerate deterministically — the `.g6` files are
-exact `geng`/`networkx` output, the `.ref` files pynauty ground truth:
-
-```sh
-./setup.sh                    # installs nauty + a Python venv, regenerates
-                              # test_data/, then runs the full test suite
-
-./setup.sh --skip-testdata    # skip all of the above, just build + `cargo test`
-
-cargo test -- --include-ignored   # once test_data/ exists
-```
-
-Tests that need a corpus that isn't present skip with a message instead of
-failing. Regenerate the committed sample with
-`.venv-testdata/bin/python3 tools/gen_smoke_corpus.py`.
-
-Lints and undefined-behaviour checks, as run in CI:
-
-```sh
-cargo clippy --all-targets -- -D warnings
-MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --lib -- \
-  --skip g6 --skip large --skip smoke --skip fuzz \
-  --skip hard_instances --skip test_graphs --skip test_random --skip test_known
-```
-
-The Miri subset still enters every unsafe path (m = 1, 2, 3, 4 words per
-vertex) via `tests::test_word_boundary_paths`; it takes about seven minutes,
-whereas the corpus sweeps would take days.
-
-## Hard instances
-
-`canonaut::generators` also builds the standard refinement-blind families used
-to stress the search rather than the refinement loops — `generate_cfi_graph`
-(Cai–Fürer–Immerman, twisted or not), `generate_hadamard_graph` (Sylvester),
-and `generate_paley_graph` (strongly regular). They are benchmarked by the
-`hard` group and used as test ground truth.
-
-## Reproducing the published measurements
-
-`repro/` regenerates every table and figure in the paper — Criterion timings
-with confidence intervals, peak RSS versus C nauty, and the allocation counts
-behind the "no allocation in the steady state" claim. See `repro/README.md`.
-
-## Benchmarks
-
-The Criterion benchmarks compare against the C reference implementation. They
-are gated behind the `c-nauty-bench` feature, which compiles a small C helper
-and links the system libnauty (headers and library expected under
-`/usr/local`):
-
-```sh
-cargo bench --features c-nauty-bench
-```
-
-A plain `cargo build` / `cargo test` has no C dependencies. Set
-`NAUTY_INCLUDE_DIR` and `NAUTY_LIB_DIR` for installations outside `/usr/local`.
-`cargo test --release --features c-nauty-bench --test c_reference` additionally
-compares 68,600 cases against C nauty, including digraphs, colors, group orders,
-orbits, and manager reuse across word boundaries.
-
-For local performance builds, `RUSTFLAGS="-C target-cpu=native"` enables the
-current CPU's instructions. Keep portable settings for binaries distributed to
-other CPUs. See `repro/optimization_review.md` for measured kernel improvements.
-
-The supported Rust API is `CanonautManager`, graph containers, graph6 I/O and
-public construction utilities. Search/refinement kernels, dispatch tables and
-algorithm contexts are internal. Optional stabilizer pruning is available through
-`CanonautManager::with_schreier()`. It uses nauty-style randomized expansion:
-undiscovered stabilizer elements reduce pruning, without changing correctness.
-It remains off by default because its overhead can outweigh the saved search.
-Bitsets use the target's word size, so 32-bit targets such as wasm32 work too,
-with the same canonical labelings as 64-bit ones.
+Everything else, such as the search and refinement kernels, is internal.
 
 ## Python bindings
 
-`bindings/python` (package `canonaut` on PyPI) exposes `canonize()` and
-`are_isomorphic()` via [pyo3](https://pyo3.rs)/[maturin](https://www.maturin.rs),
-with arbitrary hashable node labels and `networkx` interoperability on top of
-the same `CanonautManager` core. It's a separate workspace member — not built
-by a plain `cargo build`/`cargo test` at the repo root:
+`bindings/python` is the `canonaut` package on PyPI, built with
+[pyo3](https://pyo3.rs) and [maturin](https://www.maturin.rs). It provides
+`canonize()`, `are_isomorphic()`, `enumerate_graphs()` and graph6 functions,
+accepts any hashable node labels and works with `networkx` graphs. It is a
+separate workspace member, so a plain `cargo build` or `cargo test` at the
+root does not build it:
 
 ```sh
 cd bindings/python
 maturin develop --release   # or: maturin build --release
 ```
 
-See `bindings/python/README.md` for the Python-side API.
+`bindings/python/README.md` documents the Python API.
+
+## Testing
+
+```sh
+cargo test
+```
+
+runs the library and regression tests without anything else installed. It
+includes `test_data/smoke/`: 1,965 graphs (n = 9 to 129, sampled from all
+corpora below) whose canonical forms are compared byte for byte with pynauty.
+It also checks relabeling invariance, generators, input validation, large
+sparse graphs, allocation reuse and a regression case taken from C nauty.
+
+The 28 ignored library tests use the full corpora. They are not committed
+(about 125 MB) but regenerate deterministically: the `.g6` files are nauty and
+`networkx` output, the `.ref` files come from pynauty.
+
+```sh
+./setup.sh                    # installs nauty and a Python venv, regenerates
+                              # test_data/, then runs all tests
+./setup.sh --skip-testdata    # only build and run cargo test
+cargo test -- --include-ignored   # once test_data/ exists
+```
+
+Tests whose corpus is missing are skipped with a message. To regenerate the
+committed sample, run `.venv-testdata/bin/python3 tools/gen_smoke_corpus.py`.
+
+With C nauty 2.8.9 installed (headers and library under `/usr/local`, or set
+`NAUTY_INCLUDE_DIR` and `NAUTY_LIB_DIR`), the `c-nauty-bench` feature enables
+direct comparisons with C:
+
+- `cargo test --release --features c-nauty-bench --test c_reference` compares
+  68,600 dense cases, covering digraphs, colors, group orders, orbits and
+  manager reuse across word boundaries.
+- `--test sparse_c_reference` compares with C `sparsenauty`, covering all
+  digraphs with loops on four vertices, colored graphs, symmetric families,
+  the smoke corpus and reuse across word boundaries. It needs `nausparse.h`
+  next to the other nauty headers.
+- With `C_ENUMERATION_REFERENCE` set to nauty 2.8.9's `geng` executable, the
+  `enumerate_c_reference` and `enumerate_exhaustive_c` tests compare complete
+  output sets with the C original. The exhaustive
+  suite runs every connectivity flag, degree interval and edge interval
+  through order 7 (over 20,000 requests), every degree interval at order 8,
+  minimal table budgets and early stops, and checks each request's isomorphism
+  classes, edge counts and per-graph constraints. `-- --include-ignored` adds
+  orders 9 and 10 and larger regular, tree, matching and dense families.
+
+CI also runs clippy and a Miri subset:
+
+```sh
+cargo clippy --all-targets --features dev-tools -- -D warnings
+MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --lib -- \
+  --skip g6 --skip large --skip smoke --skip fuzz \
+  --skip hard_instances --skip test_graphs --skip test_random --skip test_known
+```
+
+The Miri subset reaches every unsafe path (1 to 4 words per row) through
+`tests::test_word_boundary_paths`. It takes about an hour and a half in CI;
+the corpus tests would take days under Miri. Tests that only check results
+over many graphs run at smaller sizes under Miri (`cfg!(miri)`).
+
+## Benchmarks
+
+The Criterion benchmarks compare canonaut with C nauty and need the same
+`c-nauty-bench` feature:
+
+```sh
+cargo bench --features c-nauty-bench
+```
+
+For local benchmarking, `RUSTFLAGS="-C target-cpu=native"` lets the compiler
+use every instruction of the current CPU; binaries for other machines should
+keep the default target. [Performance and validation](docs/performance.md)
+has measurements on several CPUs, and `repro/` regenerates every table and
+figure in the paper (see `repro/README.md`).
 
 ## Logo
 
-The mark is the Petersen graph, coloured by the vertex orbits `canonaut`
-computes for it after individualising a single vertex — the picture is output
-of the library it labels. Regenerate the SVGs (light, dark, square mark) with:
+The logo is the Petersen graph, colored by the vertex orbits canonaut
+computes after individualizing one vertex. To regenerate the SVGs (light,
+dark and square):
 
 ```sh
 cargo run --example logo

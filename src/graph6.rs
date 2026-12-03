@@ -1,4 +1,4 @@
-//! Parser for the graph6 encoding (Brendan McKay, nauty).
+//! Parser and writer for the graph6 encoding (Brendan McKay, nauty).
 //!
 //! graph6 encodes undirected simple graphs. Encoding:
 //!   - n ≤ 62:       1 byte  = n + 63
@@ -8,17 +8,26 @@
 //! Adjacency: upper triangle (j=1..n-1, i=0..j-1), LSB-right packed 6 bits/byte,
 //! each byte stored as value + 63.
 
-use crate::structs::graph::{add_one_edge, DenseGraph};
+use crate::structs::graph::{DenseGraph, add_one_edge};
 use crate::utilities::words_needed;
 
+/// Why a graph6 record could not be decoded.
 #[derive(Debug, PartialEq)]
 pub enum Graph6Error {
+    /// The record has no bytes.
     EmptyInput,
+    /// The record is sparse6 or digraph6, which are not supported.
     NotGraph6Format,
+    /// A byte outside graph6's printable range `63..=126`.
     InvalidByte(u8),
+    /// The record ends before its adjacency is complete.
     UnexpectedEnd,
+    /// Bytes follow the adjacency.
     TrailingData,
+    /// The unused bits of the last adjacency byte are not zero.
     InvalidPadding,
+    /// The order exceeds nauty's limit of about 2^31 vertices, or the
+    /// adjacency size overflows this target's `usize`.
     UnsupportedOrder,
 }
 
@@ -44,7 +53,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     let input = input.strip_prefix(b">>graph6<<").unwrap_or(input);
 
     // Strip trailing CR/LF
-    let input = match input.iter().rposition(|&byte| byte != b'\n' && byte != b'\r') {
+    let input = match input
+        .iter()
+        .rposition(|&byte| byte != b'\n' && byte != b'\r')
+    {
         Some(last) => &input[..=last],
         None => return Err(Graph6Error::EmptyInput),
     };
@@ -66,7 +78,9 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     } else {
         (1, 4)
     };
-    let size_bytes = input.get(size_start..size_end).ok_or(Graph6Error::UnexpectedEnd)?;
+    let size_bytes = input
+        .get(size_start..size_end)
+        .ok_or(Graph6Error::UnexpectedEnd)?;
     let mut vertex_count = 0usize;
     for &byte in size_bytes {
         if !(63..=126).contains(&byte) {
@@ -77,8 +91,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     if vertex_count > (crate::consts::ALGORITHM_INFINITY - 2) as usize {
         return Err(Graph6Error::UnsupportedOrder);
     }
-    let adjacency_bits = vertex_count.checked_mul(vertex_count.saturating_sub(1))
-        .ok_or(Graph6Error::UnsupportedOrder)? / 2;
+    let adjacency_bits = vertex_count
+        .checked_mul(vertex_count.saturating_sub(1))
+        .ok_or(Graph6Error::UnsupportedOrder)?
+        / 2;
     let required_bytes = adjacency_bits.div_ceil(6);
     let adjacency_data = &input[size_end..];
     if adjacency_data.len() < required_bytes {
@@ -89,7 +105,10 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
     }
     // Validate each byte once before allocating, rather than up to six times
     // in the adjacency loop. Invalid/truncated input cannot trigger large allocations.
-    if let Some(&byte) = adjacency_data.iter().find(|&&byte| !(63..=126).contains(&byte)) {
+    if let Some(&byte) = adjacency_data
+        .iter()
+        .find(|&&byte| !(63..=126).contains(&byte))
+    {
         return Err(Graph6Error::InvalidByte(byte));
     }
     let padding = (6 - adjacency_bits % 6) % 6;
@@ -97,7 +116,8 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
         return Err(Graph6Error::InvalidPadding);
     }
     let words_per_vertex = words_needed(vertex_count) as u32;
-    let graph_words = vertex_count.checked_mul(words_per_vertex as usize)
+    let graph_words = vertex_count
+        .checked_mul(words_per_vertex as usize)
         .filter(|&words| words <= isize::MAX as usize / size_of::<usize>())
         .ok_or(Graph6Error::UnsupportedOrder)?;
     let mut adjacency = vec![0usize; graph_words];
@@ -135,11 +155,196 @@ pub fn parse_graph6_file(contents: &[u8]) -> Vec<Result<DenseGraph, Graph6Error>
         .collect()
 }
 
+/// Why [`Graph6Reader`] could not produce the next graph.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Graph6ReadError {
+    /// Reading from the underlying source failed.
+    Io(std::io::Error),
+    /// The record on `line` (1-based, counting every physical line) is invalid.
+    Parse {
+        /// 1-based line number.
+        line: usize,
+        /// What was wrong with the record.
+        error: Graph6Error,
+    },
+}
+
+impl std::fmt::Display for Graph6ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "reading graph6 input: {error}"),
+            Self::Parse { line, error } => write!(f, "graph6 line {line}: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Graph6ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Parse { error, .. } => Some(error),
+        }
+    }
+}
+
+/// Streams graphs from graph6 input, one record per line, without reading the
+/// whole input into memory. Blank lines are skipped, as in
+/// [`parse_graph6_file`]. An invalid record is reported with its line number
+/// and reading continues with the next line; an I/O error is returned once,
+/// after which the iterator ends.
+///
+/// ```
+/// use canonaut::graph6::Graph6Reader;
+/// let input = &b"A_\nBw\n\nCF\n"[..];
+/// let orders: Vec<usize> = Graph6Reader::new(input)
+///     .map(|graph| graph.unwrap().number_of_vertices())
+///     .collect();
+/// assert_eq!(orders, [2, 3, 4]);
+/// ```
+pub struct Graph6Reader<R> {
+    reader: R,
+    line: Vec<u8>,
+    line_number: usize,
+    failed: bool,
+}
+
+impl<R: std::io::BufRead> Graph6Reader<R> {
+    /// Wraps a buffered reader, e.g. `BufReader::new(File::open(path)?)` or
+    /// `std::io::stdin().lock()`.
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            line: Vec::new(),
+            line_number: 0,
+            failed: false,
+        }
+    }
+
+    /// Returns the underlying reader.
+    pub fn into_inner(self) -> R {
+        self.reader
+    }
+}
+
+impl<R: std::io::BufRead> Iterator for Graph6Reader<R> {
+    type Item = Result<DenseGraph, Graph6ReadError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.failed {
+            self.line.clear();
+            match self.reader.read_until(b'\n', &mut self.line) {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(Graph6ReadError::Io(error)));
+                }
+            }
+            self.line_number += 1;
+            let record = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
+            if record.is_empty() || record == b"\r" {
+                continue;
+            }
+            return Some(
+                parse_graph6(record).map_err(|error| Graph6ReadError::Parse {
+                    line: self.line_number,
+                    error,
+                }),
+            );
+        }
+        None
+    }
+}
+
+/// Write a simple undirected graph as one graph6 record, including a newline.
+/// Directed graphs and self-loops return `InvalidInput`. Vertex colours are
+/// not encoded by graph6.
+pub fn write_graph6(graph: &DenseGraph, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    let n = graph.number_of_vertices as usize;
+    let words = words_needed(n);
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "graph6 requires a valid simple undirected graph",
+        )
+    };
+    if graph.directed
+        || graph.words_per_vertex as usize != words
+        || n.checked_mul(words) != Some(graph.adjacency.len())
+    {
+        return Err(invalid());
+    }
+    let used = n % usize::BITS as usize;
+    if used != 0
+        && graph
+            .adjacency
+            .chunks_exact(words)
+            .any(|row| row[words - 1] & (usize::MAX >> used) != 0)
+    {
+        return Err(invalid());
+    }
+    if (0..n).any(|v| {
+        graph.has_edge(v, v) || (0..v).any(|u| graph.has_edge(u, v) != graph.has_edge(v, u))
+    }) {
+        return Err(invalid());
+    }
+    write_graph6_adjacency(&graph.adjacency, n, writer)
+}
+
+pub(crate) fn write_graph6_adjacency(
+    adjacency: &[usize],
+    n: usize,
+    writer: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let mut buffer = [0u8; 512];
+    let mut used = if n <= 62 {
+        buffer[0] = n as u8 + 63;
+        1
+    } else {
+        let (start, chunks) = if n <= 258047 { (1, 3) } else { (2, 6) };
+        buffer[..start].fill(126);
+        for i in 0..chunks {
+            buffer[start + i] = (((n as u64) >> (6 * (chunks - 1 - i))) & 63) as u8 + 63;
+        }
+        start + chunks
+    };
+    let words = words_needed(n);
+    let mut byte = 0u8;
+    let mut bits = 0;
+    for v in 1..n {
+        for u in 0..v {
+            byte = (byte << 1)
+                | ((adjacency[u * words + v / usize::BITS as usize]
+                    >> (usize::BITS as usize - 1 - v % usize::BITS as usize))
+                    & 1) as u8;
+            bits += 1;
+            if bits == 6 {
+                buffer[used] = byte + 63;
+                used += 1;
+                if used == buffer.len() {
+                    writer.write_all(&buffer)?;
+                    used = 0;
+                }
+                bits = 0;
+                byte = 0;
+            }
+        }
+    }
+    if bits != 0 {
+        buffer[used] = (byte << (6 - bits)) + 63;
+        used += 1;
+    }
+    writer.write_all(&buffer[..used])?;
+    writer.write_all(b"\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structs::graph::get_graph_row;
     use crate::structs::BitSetOpsMSB0;
+    use crate::structs::graph::get_graph_row;
 
     fn edge(graph: &DenseGraph, row: usize, column: usize) -> bool {
         get_graph_row(&graph.adjacency, row, graph.words_per_vertex).is_bit_set(column)
@@ -221,7 +426,11 @@ mod tests {
         assert_eq!(graph.number_of_vertices, 4);
         for row in 0..4 {
             for column in 0..4 {
-                assert_eq!(edge(&graph, row, column), row != column, "K4 edge({row},{column})");
+                assert_eq!(
+                    edge(&graph, row, column),
+                    row != column,
+                    "K4 edge({row},{column})"
+                );
             }
         }
         assert_eq!(edge_count(&graph), 6);
@@ -268,8 +477,14 @@ mod tests {
         let without = b"A_";
         let parsed_with_header = parse_graph6(with_header).unwrap();
         let parsed_without_header = parse_graph6(without).unwrap();
-        assert_eq!(parsed_with_header.number_of_vertices, parsed_without_header.number_of_vertices);
-        assert_eq!(parsed_with_header.adjacency, parsed_without_header.adjacency);
+        assert_eq!(
+            parsed_with_header.number_of_vertices,
+            parsed_without_header.number_of_vertices
+        );
+        assert_eq!(
+            parsed_with_header.adjacency,
+            parsed_without_header.adjacency
+        );
     }
 
     #[test]
@@ -301,27 +516,18 @@ mod tests {
 
     #[test]
     fn err_sparse6_prefix() {
-        assert_eq!(
-            parse_graph6(b":Bw"),
-            Err(Graph6Error::NotGraph6Format)
-        );
+        assert_eq!(parse_graph6(b":Bw"), Err(Graph6Error::NotGraph6Format));
     }
 
     #[test]
     fn err_digraph6_prefix() {
-        assert_eq!(
-            parse_graph6(b"&Bw"),
-            Err(Graph6Error::NotGraph6Format)
-        );
+        assert_eq!(parse_graph6(b"&Bw"), Err(Graph6Error::NotGraph6Format));
     }
 
     #[test]
     fn err_invalid_byte() {
         // 'B' → n=3; space (0x20=32) is < 63 → invalid adjacency byte
-        assert_eq!(
-            parse_graph6(b"B\x20"),
-            Err(Graph6Error::InvalidByte(0x20))
-        );
+        assert_eq!(parse_graph6(b"B\x20"), Err(Graph6Error::InvalidByte(0x20)));
     }
 
     #[test]
@@ -343,7 +549,10 @@ mod tests {
             }
             // A payload byte after the size keeps CR/LF size bytes from being
             // stripped as line terminators.
-            for size in [vec![126, 63, 63, 126], vec![126, 126, 63, 63, 63, 63, 63, 126]] {
+            for size in [
+                vec![126, 63, 63, 126],
+                vec![126, 126, 63, 63, 63, 63, 63, 126],
+            ] {
                 let start = if size.len() == 4 { 1 } else { 2 };
                 for i in start..size.len() {
                     // A '~' second byte switches to the long encoding, but all
@@ -357,7 +566,10 @@ mod tests {
         }
         assert_eq!(parse_graph6(b"~?? "), Err(Graph6Error::InvalidByte(32)));
         assert_eq!(parse_graph6(b"~~????? "), Err(Graph6Error::InvalidByte(32)));
-        assert_eq!(parse_graph6(b"~~~~~~~~"), Err(Graph6Error::UnsupportedOrder));
+        assert_eq!(
+            parse_graph6(b"~~~~~~~~"),
+            Err(Graph6Error::UnsupportedOrder)
+        );
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Deterministic graph generators used by the test suite, the Criterion
 //! benchmarks (`benches/bench.rs`), and the measurement binaries
-//! (`src/bin/memcheck.rs`, `src/bin/profile.rs`).
+//! (`src/bin/memcheck.rs` and `src/bin/profile.rs`, built with the
+//! `dev-tools` feature).
 //!
 //! Every generator returns a flat MSB-0 bit-matrix (`n * m` `usize` words,
-//! `m = ceil(n / 64)`) in the layout expected by
+//! `m = ceil(n / usize::BITS)`) in the layout expected by
 //! [`CanonautManager::canonize`](crate::structs::CanonautManager::canonize),
 //! so the same buffer can be handed unchanged to the C reference
 //! implementation in the comparison benchmarks.
@@ -11,10 +12,12 @@
 use crate::structs::graph::add_one_edge;
 use crate::utilities::words_needed;
 
+/// `n` vertices, no edges.
 pub fn generate_empty_graph(number_of_vertices: usize) -> Vec<usize> {
     vec![0; words_needed(number_of_vertices) * number_of_vertices]
 }
 
+/// The cycle `0 - 1 - ... - (n-1) - 0`. One vertex gives the empty graph.
 pub fn generate_cycle_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     if number_of_vertices == 1 {
@@ -31,6 +34,7 @@ pub fn generate_cycle_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// The complete graph on `n` vertices, without loops.
 pub fn generate_complete_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
@@ -43,6 +47,7 @@ pub fn generate_complete_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// The path `0 - 1 - ... - (n-1)`.
 pub fn generate_path_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
@@ -57,6 +62,9 @@ pub fn generate_path_graph(number_of_vertices: usize) -> Vec<usize> {
     graph
 }
 
+/// An Erdős–Rényi graph: each of the `n(n-1)/2` edges is present with
+/// probability `density`. The same `seed` gives the same graph on every
+/// target.
 pub fn generate_random_graph(number_of_vertices: usize, density: f64, seed: u64) -> Vec<usize> {
     use rand::{SeedableRng, rngs::SmallRng};
     let mut graph = generate_empty_graph(number_of_vertices);
@@ -73,6 +81,7 @@ pub fn generate_random_graph(number_of_vertices: usize, density: f64, seed: u64)
     graph
 }
 
+/// The star with centre 0 and leaves `1..n`.
 pub fn generate_star_graph(number_of_vertices: usize) -> Vec<usize> {
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
@@ -101,7 +110,10 @@ pub fn generate_star_graph(number_of_vertices: usize) -> Vec<usize> {
 /// `vertex_count` vertices (a cycle plus its long diagonals).  `vertex_count`
 /// must be even and at least 4.
 fn cubic_circulant_base(vertex_count: usize) -> Vec<Vec<usize>> {
-    assert!(vertex_count >= 4 && vertex_count % 2 == 0, "base must be even and >= 4");
+    assert!(
+        vertex_count >= 4 && vertex_count % 2 == 0,
+        "base must be even and >= 4"
+    );
     let mut neighbors = vec![Vec::new(); vertex_count];
     let half = vertex_count / 2;
     for vertex in 0..vertex_count {
@@ -145,7 +157,8 @@ pub fn generate_cfi_graph(base_vertex_count: usize, twisted: bool) -> Vec<usize>
     let outer = |base_vertex: usize, edge_index: usize, bit: usize| {
         gadget_size * base_vertex + 2 * edge_index + bit
     };
-    let middle = |base_vertex: usize, subset_index: usize| gadget_size * base_vertex + 6 + subset_index;
+    let middle =
+        |base_vertex: usize, subset_index: usize| gadget_size * base_vertex + 6 + subset_index;
 
     // Even-size subsets of {0,1,2}, as bitmasks.
     const EVEN_SUBSETS: [usize; 4] = [0b000, 0b011, 0b101, 0b110];
@@ -200,7 +213,10 @@ pub fn generate_cfi_graph(base_vertex_count: usize, twisted: bool) -> Vec<usize>
 /// refinement-blind, and appear as the `had-*` family in the benchmark sets
 /// distributed with nauty/Traces and bliss.
 pub fn generate_hadamard_graph(order: usize) -> Vec<usize> {
-    assert!(order.is_power_of_two() && order >= 2, "Hadamard order must be a power of two");
+    assert!(
+        order.is_power_of_two() && order >= 2,
+        "Hadamard order must be a power of two"
+    );
     let vertex_count = 2 * order;
     let mut graph = generate_empty_graph(vertex_count);
     let words = words_needed(vertex_count) as u32;
@@ -226,7 +242,10 @@ pub fn generate_hadamard_graph(order: usize) -> Vec<usize> {
 /// automorphism group has order `prime_order * (prime_order - 1) / 2`, which
 /// makes the family useful as ground truth as well as a stress case.
 pub fn generate_paley_graph(prime_order: usize) -> Vec<usize> {
-    assert!(prime_order % 4 == 1, "Paley graphs need a prime order = 1 (mod 4)");
+    assert!(
+        prime_order % 4 == 1,
+        "Paley graphs need a prime order = 1 (mod 4)"
+    );
     let mut is_residue = vec![false; prime_order];
     for value in 1..prime_order {
         is_residue[(value * value) % prime_order] = true;

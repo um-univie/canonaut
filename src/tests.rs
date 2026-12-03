@@ -3,7 +3,6 @@
 
 pub use crate::generators::*;
 
-
 #[cfg(test)]
 mod test_graphs {
     use crate::{
@@ -11,7 +10,7 @@ mod test_graphs {
         refine::GraphContext,
         search::canonicalize,
         structs::{BitMatrixDisplay, CanonautManager, CanonautOptions, Statistics},
-        tests::{generate_path_graph, generate_cycle_graph, randomly_permute_graph},
+        tests::{generate_cycle_graph, generate_path_graph, randomly_permute_graph},
         utilities::words_needed,
     };
 
@@ -40,7 +39,7 @@ mod test_graphs {
 
                 let mut canonical_graph = vec![0; words_per_vertex * number_of_vertices];
 
-                canonicalize(
+                canonicalize::<false>(
                     &graph,
                     &mut labeling,
                     &mut partition,
@@ -153,7 +152,8 @@ mod test_random {
                     let reference = manager.canonical_graph.clone();
 
                     for repetition in 0..REPS {
-                        let permuted = randomly_permute_graph(&graph, vertex_count, words_per_vertex);
+                        let permuted =
+                            randomly_permute_graph(&graph, vertex_count, words_per_vertex);
                         manager.canonize(&permuted);
                         assert_eq!(
                             manager.canonical_graph, reference,
@@ -170,7 +170,7 @@ mod test_random {
 /// `CanonautManager::canonize_with_colors` — vertex-colored (partitioned) canonicalization.
 #[cfg(test)]
 mod test_colors {
-    use crate::{structs::CanonautManager, generators::generate_path_graph};
+    use crate::{generators::generate_path_graph, structs::CanonautManager};
 
     /// P4 (path on 4 vertices, edges 0-1,1-2,2-3) has one nontrivial automorphism:
     /// the reversal 0<->3, 1<->2. Coloring {0,1} vs {2,3} forbids it (0 is color 0,
@@ -182,17 +182,37 @@ mod test_colors {
         let mut manager = CanonautManager::new(4).with_canonization();
 
         manager.canonize(&graph);
-        assert_eq!(manager.statistics().number_of_orbits, 2, "uncolored P4 should have 2 orbits");
-        assert_eq!(manager.statistics().group_size1, 2.0, "uncolored P4 should have |Aut|=2");
+        assert_eq!(
+            manager.statistics().number_of_orbits,
+            2,
+            "uncolored P4 should have 2 orbits"
+        );
+        assert_eq!(
+            manager.statistics().group_size1,
+            2.0,
+            "uncolored P4 should have |Aut|=2"
+        );
 
         manager.canonize_with_colors(&graph, &[0, 0, 1, 1]);
-        assert_eq!(manager.statistics().number_of_orbits, 4, "colored P4 should have 4 orbits (trivial group)");
-        assert_eq!(manager.statistics().group_size1, 1.0, "colored P4 should have |Aut|=1");
+        assert_eq!(
+            manager.statistics().number_of_orbits,
+            4,
+            "colored P4 should have 4 orbits (trivial group)"
+        );
+        assert_eq!(
+            manager.statistics().group_size1,
+            1.0,
+            "colored P4 should have |Aut|=1"
+        );
 
         // Coloring only applies to the call it's passed to; the next plain
         // canonize() call must go back to the uncolored (trivial-partition) result.
         manager.canonize(&graph);
-        assert_eq!(manager.statistics().number_of_orbits, 2, "coloring must not leak into the next plain canonize()");
+        assert_eq!(
+            manager.statistics().number_of_orbits,
+            2,
+            "coloring must not leak into the next plain canonize()"
+        );
     }
 
     /// Colors that don't actually distinguish any pair of interchangeable vertices
@@ -239,7 +259,10 @@ mod test_colors {
 /// cross-checked against the equivalent raw-slice calls.
 #[cfg(test)]
 mod test_dense_graph_api {
-    use crate::{structs::{CanonautManager, DenseGraph}, generators::generate_cycle_graph};
+    use crate::{
+        generators::generate_cycle_graph,
+        structs::{CanonautManager, DenseGraph},
+    };
 
     #[test]
     fn add_edge_matches_generated_cycle() {
@@ -394,7 +417,10 @@ mod test_known_graphs {
     fn canonical_forms_match_pynauty() {
         let mut manager = CanonautManager::new(64).with_canonization();
 
-        for test_vector in TEST_VECTORS.iter().filter(|test_vector| !test_vector.directed) {
+        for test_vector in TEST_VECTORS
+            .iter()
+            .filter(|test_vector| !test_vector.directed)
+        {
             let vertex_count = test_vector.number_of_vertices;
             let words_per_vertex = test_vector.words_per_vertex;
 
@@ -420,7 +446,8 @@ mod test_known_graphs {
                 manager.canonize(&permuted);
 
                 assert_eq!(
-                    manager.canonical_graph, reference,
+                    manager.canonical_graph,
+                    reference,
                     "Graph '{}' repetition {}: canonical form mismatch.\n\
                      Expected:\n{}\nGot:\n{}",
                     test_vector.name,
@@ -464,7 +491,10 @@ mod test_known_digraphs {
     fn canonical_forms_match_pynauty() {
         let mut manager = CanonautManager::new(64).with_canonization().with_digraph();
 
-        for test_vector in TEST_VECTORS.iter().filter(|test_vector| test_vector.directed) {
+        for test_vector in TEST_VECTORS
+            .iter()
+            .filter(|test_vector| test_vector.directed)
+        {
             let vertex_count = test_vector.number_of_vertices;
             let words_per_vertex = test_vector.words_per_vertex;
 
@@ -489,7 +519,8 @@ mod test_known_digraphs {
                 manager.canonize(&permuted);
 
                 assert_eq!(
-                    manager.canonical_graph, reference,
+                    manager.canonical_graph,
+                    reference,
                     "Digraph '{}' repetition {}: canonical form mismatch.\n\
                      Expected:\n{}\nGot:\n{}",
                     test_vector.name,
@@ -538,9 +569,7 @@ mod test_known_digraphs {
 #[cfg(test)]
 mod test_g6 {
     use crate::{
-        graph6::parse_graph6_file,
-        structs::CanonautManager,
-        tests::randomly_permute_graph,
+        graph6::parse_graph6_file, structs::CanonautManager, tests::randomly_permute_graph,
         utilities::words_needed,
     };
 
@@ -555,7 +584,9 @@ mod test_g6 {
         if root.join(rel_path).exists() {
             return true;
         }
-        eprintln!("skipping {rel_path}: not present — run ./setup.sh to regenerate the full corpora");
+        eprintln!(
+            "skipping {rel_path}: not present — run ./setup.sh to regenerate the full corpora"
+        );
         false
     }
 
@@ -580,11 +611,11 @@ mod test_g6 {
             let canon = manager.canonical_graph.clone();
 
             for _ in 0..REPS {
-                let permuted = randomly_permute_graph(&graph.adjacency, vertex_count, words_per_vertex);
+                let permuted =
+                    randomly_permute_graph(&graph.adjacency, vertex_count, words_per_vertex);
                 manager.canonize(&permuted);
                 assert_eq!(
-                    manager.canonical_graph,
-                    canon,
+                    manager.canonical_graph, canon,
                     "{rel_path} graph {index}: canonical form unstable under permutation",
                 );
             }
@@ -597,8 +628,8 @@ mod test_g6 {
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ref_path = root.join(ref_rel);
-        let ref_data = std::fs::read(&ref_path)
-            .unwrap_or_else(|e| panic!("cannot read {ref_rel}: {e}"));
+        let ref_data =
+            std::fs::read(&ref_path).unwrap_or_else(|e| panic!("cannot read {ref_rel}: {e}"));
         let g6_data = std::fs::read(root.join(g6_rel))
             .unwrap_or_else(|e| panic!("cannot read {g6_rel}: {e}"));
 
@@ -610,11 +641,20 @@ mod test_g6 {
             if byte_position + 8 > ref_data.len() {
                 break;
             }
-            let vertex_count = u32::from_le_bytes(ref_data[byte_position..byte_position + 4].try_into().unwrap()) as usize;
-            let words_per_vertex = u32::from_le_bytes(ref_data[byte_position + 4..byte_position + 8].try_into().unwrap()) as usize;
+            let vertex_count = u32::from_le_bytes(
+                ref_data[byte_position..byte_position + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let words_per_vertex = u32::from_le_bytes(
+                ref_data[byte_position + 4..byte_position + 8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
             byte_position += 8;
 
-            let expected: Vec<usize> = ref_data[byte_position..byte_position + vertex_count * words_per_vertex * 8]
+            let expected: Vec<usize> = ref_data
+                [byte_position..byte_position + vertex_count * words_per_vertex * 8]
                 .chunks_exact(8)
                 .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()) as usize)
                 .collect();
@@ -624,7 +664,10 @@ mod test_g6 {
                 .as_ref()
                 .unwrap_or_else(|e| panic!("{g6_rel} graph {index}: {e}"));
 
-            assert_eq!(graph.number_of_vertices as usize, vertex_count, "{g6_rel} graph {index}: vertex count mismatch");
+            assert_eq!(
+                graph.number_of_vertices as usize, vertex_count,
+                "{g6_rel} graph {index}: vertex count mismatch"
+            );
             assert_eq!(
                 words_needed(vertex_count),
                 words_per_vertex,
@@ -633,8 +676,7 @@ mod test_g6 {
 
             manager.canonize(&graph.adjacency);
             assert_eq!(
-                manager.canonical_graph,
-                expected,
+                manager.canonical_graph, expected,
                 "{g6_rel} graph {index}: canonical form differs from pynauty reference",
             );
         }
@@ -711,7 +753,10 @@ mod test_g6 {
     #[test]
     #[ignore = "requires ./setup.sh (or tools/gen_g6_vectors.py) to have been run first"]
     fn triangle_free_11_vs_pynauty() {
-        vs_pynauty("test_data/triangle_free_11.g6", "test_data/triangle_free_11.ref");
+        vs_pynauty(
+            "test_data/triangle_free_11.g6",
+            "test_data/triangle_free_11.ref",
+        );
     }
     #[test]
     #[ignore = "requires ./setup.sh (or tools/gen_g6_vectors.py) to have been run first"]
@@ -970,7 +1015,14 @@ mod test_g6 {
     /// m = 3 (n = 129) — the `is_automorphism_*` specialisations.
     #[test]
     fn smoke_large_word_boundaries() {
-        for name in ["large_63", "large_64", "large_65", "large_127", "large_128", "large_129"] {
+        for name in [
+            "large_63",
+            "large_64",
+            "large_65",
+            "large_127",
+            "large_128",
+            "large_129",
+        ] {
             smoke(name);
         }
     }
@@ -1015,7 +1067,12 @@ mod test_digraphs {
         let words_per_vertex = words_needed(vertex_count) as u32;
         let mut graph = vec![0usize; vertex_count * words_per_vertex as usize];
         for vertex in 0..vertex_count {
-            add_one_arc(&mut graph, vertex, (vertex + 1) % vertex_count, words_per_vertex);
+            add_one_arc(
+                &mut graph,
+                vertex,
+                (vertex + 1) % vertex_count,
+                words_per_vertex,
+            );
         }
         graph
     }
@@ -1039,13 +1096,18 @@ mod test_digraphs {
         for vertex_count in 2..40 {
             let words_per_vertex = words_needed(vertex_count);
             let graph = directed_cycle(vertex_count);
-            let mut manager = CanonautManager::new(vertex_count).with_canonization().with_digraph();
+            let mut manager = CanonautManager::new(vertex_count)
+                .with_canonization()
+                .with_digraph();
             manager.canonize(&graph);
             let reference = manager.canonical_graph.clone();
             for _ in 0..20 {
                 let permuted = randomly_permute_graph(&graph, vertex_count, words_per_vertex);
                 manager.canonize(&permuted);
-                assert_eq!(manager.canonical_graph, reference, "vertex_count = {vertex_count}");
+                assert_eq!(
+                    manager.canonical_graph, reference,
+                    "vertex_count = {vertex_count}"
+                );
             }
         }
     }
@@ -1060,7 +1122,9 @@ mod test_digraphs {
             add_one_arc(&mut forward, vertex, vertex + 1, words_per_vertex);
             add_one_arc(&mut backward, vertex + 1, vertex, words_per_vertex);
         }
-        let mut manager = CanonautManager::new(vertex_count).with_canonization().with_digraph();
+        let mut manager = CanonautManager::new(vertex_count)
+            .with_canonization()
+            .with_digraph();
         manager.canonize(&forward);
         let canon_forward = manager.canonical_graph.clone();
         manager.canonize(&backward);
@@ -1144,8 +1208,7 @@ mod test_hard_instances {
             manager.canonize(&graph);
 
             let statistics = manager.statistics();
-            let group_order =
-                statistics.group_size1 * 10f64.powi(statistics.group_size2 as i32);
+            let group_order = statistics.group_size1 * 10f64.powi(statistics.group_size2 as i32);
             let expected = (prime_order * (prime_order - 1) / 2) as f64;
             assert!(
                 (group_order - expected).abs() <= expected * 1e-9,

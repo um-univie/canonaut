@@ -3,6 +3,9 @@
 //! This module provides bridge functions to convert between unsafe C FILE pointers
 //! and safe OutputStream enums, allowing for incremental migration of the codebase.
 
+// The shims below are deprecated for external callers only.
+#![allow(deprecated)]
+
 use std::fs::{File, OpenOptions};
 use std::io::IsTerminal;
 use std::io::Write;
@@ -101,6 +104,10 @@ impl OutputStream {
     // }
 }
 
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 pub fn fprintf(stream: &mut OutputStream, args: std::fmt::Arguments) -> io::Result<()> {
     match stream {
         OutputStream::StandardOutput => {
@@ -117,6 +124,10 @@ pub fn fprintf(stream: &mut OutputStream, args: std::fmt::Arguments) -> io::Resu
     }
 }
 
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 pub fn fflush(stream: &mut OutputStream) -> io::Result<()> {
     match stream {
         OutputStream::StandardOutput => io::stdout().flush(),
@@ -125,21 +136,33 @@ pub fn fflush(stream: &mut OutputStream) -> io::Result<()> {
     }
 }
 
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 #[macro_export]
 macro_rules! fprintf {
     ($stream:expr, $($arg:tt)*) => {
-        $crate::file_conversion::fprintf(&mut $stream, format_args!($($arg)*))
+        $crate::io::fprintf(&mut $stream, format_args!($($arg)*))
     };
 }
 
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 #[macro_export]
 macro_rules! fflush {
     ($stream:expr) => {
-        $crate::file_conversion::fflush(&mut $stream)
+        $crate::io::fflush(&mut $stream)
     };
 }
 
-/// One input source on the stack — `Stdin` or a `File`, behind one `BufRead` trait object.
+/// One input source on the stack: `Stdin` or a `File`, behind one `BufRead` trait object.
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 pub struct InputSource {
     reader: Box<dyn BufRead>,
     pub is_interactive: bool,
@@ -148,6 +171,10 @@ pub struct InputSource {
 }
 
 /// The main context that replaces `curfile`, `fileptr[]`, and handling of `ungetc`.
+#[deprecated(
+    since = "1.2.0",
+    note = "C stdio shim from the nauty port; use std::io directly. Will be removed in 2.0"
+)]
 pub struct InputStream {
     stack: Vec<InputSource>,
     pushback_buffer: Vec<u8>, // To emulate ungetc
@@ -260,7 +287,6 @@ impl InputStream {
 
         // Consume characters until EOF.
         while let Some(character) = self.get_char() {
-
             // Stop at newline
             if character == '\n' as i32 {
                 break;
@@ -287,10 +313,16 @@ impl InputStream {
         }
     }
     pub fn is_current_interactive(&self) -> bool {
-        self.stack.last().map(|source| source.is_interactive).unwrap_or(false)
+        self.stack
+            .last()
+            .map(|source| source.is_interactive)
+            .unwrap_or(false)
     }
 
     pub fn current_filename(&self) -> &str {
-        self.stack.last().map(|source| source.name.as_str()).unwrap_or("")
+        self.stack
+            .last()
+            .map(|source| source.name.as_str())
+            .unwrap_or("")
     }
 }

@@ -37,8 +37,14 @@ unsafe extern "C" {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let family = args.get(1).expect("usage: compare_stats <family> <n> [iters]");
-    let parameter: usize = args.get(2).expect("usage: compare_stats <family> <n> [iters]").parse().unwrap();
+    let family = args
+        .get(1)
+        .expect("usage: compare_stats <family> <n> [iters]");
+    let parameter: usize = args
+        .get(2)
+        .expect("usage: compare_stats <family> <n> [iters]")
+        .parse()
+        .unwrap();
     let iterations: usize = args.get(3).map(|a| a.parse().unwrap()).unwrap_or(3);
 
     let (graph, vertex_count) = match family.as_str() {
@@ -118,7 +124,13 @@ fn main() {
     );
     println!(
         "  {:>12} {:>12.3} {:>12} {:>10} {:>10} {:>10} {:>12}",
-        "nauty", c_time * 1e3, num_nodes, num_bad_leaves, max_level, num_generators, canon_updates,
+        "nauty",
+        c_time * 1e3,
+        num_nodes,
+        num_bad_leaves,
+        max_level,
+        num_generators,
+        canon_updates,
     );
     println!(
         "  speedup {:.2}x   |Aut| canonaut {:.4}e{}, nauty {:.4}e{}   orbits {} vs {}",

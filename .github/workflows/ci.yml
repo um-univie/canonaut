@@ -39,8 +39,21 @@ jobs:
         if: matrix.toolchain == 'stable'
       - run: cargo test --doc
         if: matrix.toolchain == 'stable'
-      - run: cargo check --lib --bins
+      - run: cargo check --lib --bins --features dev-tools
         if: matrix.toolchain != 'stable'
+
+  wasm32:
+    name: wasm32 build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # 1.1.0 supports 32-bit word sizes; keep the library and the canonaut-enum
+      # binary building for wasm32 without an OS entropy source.
+      - run: cargo check --locked --lib --bin canonaut-enum --target wasm32-unknown-unknown
 
   lint:
     name: fmt + clippy
@@ -51,11 +64,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # Advisory until the tree has been run through `cargo fmt` once; the
-      # clippy gate below is enforced.
       - run: cargo fmt --all --check
-        continue-on-error: true
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features dev-tools -- -D warnings
 
   miri:
     name: miri (undefined-behaviour check)
@@ -77,6 +87,14 @@ jobs:
           --skip hard_instances --skip test_graphs --skip test_random --skip test_known
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
+      - name: Check sparse storage and invariant paths
+        run: cargo miri test --test sparse -- --skip large --skip permutation
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+      - name: Check generation and callback reuse
+        run: cargo miri test --test enumerate early_stop_and_reuse
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
 
   cross-validate:
     name: full pynauty cross-validation
@@ -85,7 +103,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install nauty (geng/genbg) and pynauty
+      - name: Install nauty and pynauty
         run: |
           sudo apt-get update
           sudo apt-get install -y nauty
@@ -93,6 +111,30 @@ jobs:
           python3 -m pip install pynauty networkx
       - name: Regenerate the full corpora and run every test
         run: ./setup.sh
+
+  c-reference:
+    name: dense, sparse, and enumeration nauty 2.8.9 reference
+    runs-on: ubuntu-latest
+    env:
+      NAUTY_INCLUDE_DIR: ${{ github.workspace }}/.nauty-reference/nauty2_8_9
+      NAUTY_LIB_DIR: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/.libs
+      LD_LIBRARY_PATH: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/.libs
+      C_ENUMERATION_REFERENCE: ${{ github.workspace }}/.nauty-reference/nauty2_8_9/geng
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the pinned C oracle
+        run: |
+          mkdir -p .nauty-reference
+          cd .nauty-reference
+          curl --fail --location --retry 3 https://pallini.di.uniroma1.it/nauty2_8_9.tar.gz -o nauty2_8_9.tar.gz
+          echo 'c97ab42bf48796a86a598bce3e9269047ca2b32c14fc23e07208a244fe52c4ee  nauty2_8_9.tar.gz' | sha256sum --check
+          tar -xzf nauty2_8_9.tar.gz
+          cd nauty2_8_9
+          ./configure --enable-tls
+          make -j2 nauty.a geng
+      - run: cargo test --locked --release --features c-nauty-bench --test c_reference --test sparse_c_reference --test enumerate_c_reference --test enumerate_exhaustive_c
 
   python:
     name: python bindings

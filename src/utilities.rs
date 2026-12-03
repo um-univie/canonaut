@@ -10,12 +10,15 @@ const WORD_SHIFT: u32 = WORD_SIZE.trailing_zeros();
 /// compressed).  Returns the number of distinct orbits.
 ///
 /// # Arguments
-/// * `orbits` — orbit partition array; `orbits[v]` is the parent of `v`.
-/// * `permutation` — a permutation; elements `i` and `permutation[i]` are merged into one orbit.
-/// * `vertex_count` — number of elements; both slices must be at least `vertex_count` long.
+/// * `orbits`: orbit partition array; `orbits[v]` is the parent of `v`.
+/// * `permutation`: a permutation; elements `i` and `permutation[i]` are merged into one orbit.
+/// * `vertex_count`: number of elements; both slices must be at least `vertex_count` long.
 #[inline]
 pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count: u32) -> u32 {
-    if vertex_count == 0 || orbits.len() < vertex_count as usize || permutation.len() < vertex_count as usize {
+    if vertex_count == 0
+        || orbits.len() < vertex_count as usize
+        || permutation.len() < vertex_count as usize
+    {
         return 0;
     }
 
@@ -42,12 +45,14 @@ pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count
         }
     }
 
+    // Each entry points to a smaller vertex or to itself, and the entries
+    // below the current one already hold their roots, so one step reaches
+    // the root (as nauty's orbjoin).
     let mut orbit_count = 0u32;
     for vertex_index in 0..vertex_count as usize {
-        let mut root = unsafe { *orbits.get_unchecked(vertex_index) };
-        while unsafe { *orbits.get_unchecked(root as usize) } != root {
-            root = unsafe { *orbits.get_unchecked(root as usize) };
-        }
+        let parent = unsafe { *orbits.get_unchecked(vertex_index) };
+        debug_assert!(parent as usize <= vertex_index);
+        let root = unsafe { *orbits.get_unchecked(parent as usize) };
         unsafe { *orbits.get_unchecked_mut(vertex_index) = root };
         if root == vertex_index as u32 {
             orbit_count += 1;
@@ -63,9 +68,9 @@ pub(crate) fn safe_orbjoin(orbits: &mut [u32], permutation: &[u32], vertex_count
 /// This is the safe Rust equivalent of nauty's `nextelement` macro.
 ///
 /// # Arguments
-/// * `bitset` — slice of `usize` words, MSB-0 encoded.
-/// * `words_per_vertex` — number of words to scan; must be `≤ bitset.len()`.
-/// * `position` — last returned position, or `-1` for the first call.
+/// * `bitset`: slice of `usize` words, MSB-0 encoded.
+/// * `words_per_vertex`: number of words to scan; must be `≤ bitset.len()`.
+/// * `position`: last returned position, or `-1` for the first call.
 pub fn next_element(bitset: &[usize], words_per_vertex: u32, position: i32) -> Option<i32> {
     if words_per_vertex == 0 || bitset.len() < words_per_vertex as usize {
         return None;
@@ -102,7 +107,8 @@ pub fn next_element(bitset: &[usize], words_per_vertex: u32, position: i32) -> O
         if word_index >= words_per_vertex as i32 {
             return None;
         }
-        remaining_word = bitset[word_index as usize] & ((usize::MAX >> 1) >> (position as usize & (WORD_SIZE - 1)));
+        remaining_word = bitset[word_index as usize]
+            & ((usize::MAX >> 1) >> (position as usize & (WORD_SIZE - 1)));
     }
 
     loop {

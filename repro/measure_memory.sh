@@ -20,7 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-RUSTFLAGS="-C target-cpu=native" cargo build --release --bin memcheck
+RUSTFLAGS="-C target-cpu=native" cargo build --release --features dev-tools --bin memcheck
 clang -O3 -I/usr/local/include -L/usr/local/lib -lnauty benches/c_memcheck.c -o /tmp/c_memcheck
 
 RSS_OUT="repro/memory_data.csv"
