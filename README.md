@@ -266,13 +266,13 @@ assert_eq!(stats.graphs, 112);
 `EnumerateOptions` has inclusive bounds on edges and degrees (`min_edges`,
 `max_edges`, `min_degree`, `max_degree`), `connected`, `canonical` labeling,
 and the classes `triangle_free`, `square_free` (no 4-cycles) and `bipartite`.
-For other hereditary classes, `generate_pruned` takes C geng's `PREPRUNE` and
-`PRUNE` hooks. `count()` only counts. Each run returns the total and the
+For other hereditary classes, `generate_pruned` takes the C original's
+`PREPRUNE` and `PRUNE` hooks. `count()` only counts. Each run returns the total and the
 number of graphs per edge count, and a generator can run again after it
 finishes or is stopped. Bounds that no graph meets give zero graphs; a lower
 bound above its upper bound is an error.
 
-The command-line tool `canonaut-enum` takes C geng's options:
+The command-line tool `canonaut-enum` takes the C original's options:
 
 ```sh
 canonaut-enum -c 8 > connected8.g6        # connected graphs on 8 vertices
@@ -284,7 +284,7 @@ It supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, `-h`
 and `res/mod` (see `canonaut-enum --help`) and writes graph6, one graph per
 line. `-u` only counts and `-q` drops the summary on stderr. An edge argument
 `E` means exactly `E` edges and `MIN:MAX` is inclusive; `MIN:0` with `MIN > 0`
-means no upper bound, as in C geng.
+means no upper bound, as in the C original.
 
 Orders 1 to 64 are supported on 64-bit targets and 1 to 32 on 32-bit
 targets. Graphs with more than half of all possible edges are generated as
@@ -293,12 +293,12 @@ complement labels unless `canonical` is set. Subset tables can grow
 exponentially, so they are checked against a budget, 256 MiB by default,
 before they are allocated. Raise it with `table_memory_limit` or
 `--table-memory-mib=N`, or lower the order or maximum degree. The restricted
-classes are enforced while candidate neighborhoods are enumerated, as in C
-geng. Sparse6 output and C geng's other classes are not implemented. Python
-has `canonaut.enumerate_graphs`.
+classes are enforced while candidate neighborhoods are enumerated, as in the
+C original. Sparse6 output and the C original's other classes are not
+implemented. Python has `canonaut.enumerate_graphs`.
 
 `res` and `modulus` split a request into disjoint parts that together give
-the whole output, like C geng's `res/mod` (the parts differ from C's).
+the whole output, like the C original's `res/mod` (the parts differ from C's).
 `GraphEnumerator` is `Send`, so the parts can run on separate threads:
 
 ```rust
@@ -321,9 +321,9 @@ assert_eq!(total, 12_005_168);
 for r in 0 1 2 3; do canonaut-enum -q 11 $r/4 > part$r.g6 & done; wait
 ```
 
-The output order can differ from C geng's.
+The output order can differ from the C original's.
 [Performance and validation](docs/performance.md) has timings and the
-comparisons with C geng.
+comparisons with the C original.
 
 ## graph6 files
 
@@ -446,8 +446,8 @@ It also checks relabeling invariance, generators, input validation, large
 sparse graphs, allocation reuse and a regression case taken from C nauty.
 
 The 28 ignored library tests use the full corpora. They are not committed
-(about 125 MB) but regenerate deterministically: the `.g6` files are C `geng`
-and `networkx` output, the `.ref` files come from pynauty.
+(about 125 MB) but regenerate deterministically: the `.g6` files are nauty and
+`networkx` output, the `.ref` files come from pynauty.
 
 ```sh
 ./setup.sh                    # installs nauty and a Python venv, regenerates
@@ -470,8 +470,9 @@ direct comparisons with C:
   digraphs with loops on four vertices, colored graphs, symmetric families,
   the smoke corpus and reuse across word boundaries. It needs `nausparse.h`
   next to the other nauty headers.
-- With `GENG_REFERENCE` set to C geng 2.8.9, the `enumerate_c_reference` and
-  `enumerate_exhaustive_c` tests compare complete output sets. The exhaustive
+- With `C_ENUMERATION_REFERENCE` set to nauty 2.8.9's `geng` executable, the
+  `enumerate_c_reference` and `enumerate_exhaustive_c` tests compare complete
+  output sets with the C original. The exhaustive
   suite runs every connectivity flag, degree interval and edge interval
   through order 7 (over 20,000 requests), every degree interval at order 8,
   minimal table budgets and early stops, and checks each request's isomorphism

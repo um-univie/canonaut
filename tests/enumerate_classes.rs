@@ -175,11 +175,12 @@ fn caller_hooks_see_only_graphs_in_the_class() {
     assert!(check.0 > 0);
 }
 
-/// With `GENG_REFERENCE` set to C geng 2.8.9, compare output sets.
+/// With `C_ENUMERATION_REFERENCE` set to the C original (nauty 2.8.9's geng
+/// executable), compare output sets.
 #[test]
-fn classes_match_c_geng() {
-    let Some(reference) = std::env::var_os("GENG_REFERENCE") else {
-        eprintln!("GENG_REFERENCE not set; skipping");
+fn classes_match_the_c_original() {
+    let Some(reference) = std::env::var_os("C_ENUMERATION_REFERENCE") else {
+        eprintln!("C_ENUMERATION_REFERENCE not set; skipping");
         return;
     };
     for n in 1..=9 {
@@ -206,7 +207,7 @@ fn classes_match_c_geng() {
                 let mut options = EnumerateOptions::new(n);
                 options.connected = connected;
                 let (got, _) = classes(&restricted(&options, (t, f, b)), |_| true);
-                assert_eq!(got, expected, "geng {flags} {n}");
+                assert_eq!(got, expected, "C original {flags} {n}");
             }
         }
     }

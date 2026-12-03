@@ -106,9 +106,9 @@ The main differences from nausparse:
 
 ## Graph enumeration
 
-`GraphEnumerator` against C `geng` 2.8.9 (`gengL`), counting only,
-single-threaded, median of five rounds on an Intel i7-13700 performance core
-(2026-11-20). "Portable" means a baseline x86-64 build on both sides,
+`GraphEnumerator` is a port of nauty's `geng`. It was compared with the C
+original from nauty 2.8.9 (its 64-bit build), counting only, single-threaded,
+median of five rounds on an Intel i7-13700 performance core (2026-11-20). "Portable" means a baseline x86-64 build on both sides,
 "native" means `-march=native` against `-C target-cpu=native`.
 
 | Request | Portable | Native |
@@ -156,7 +156,7 @@ Sparse: 269,895 cases against C `sparsenauty`, covering
 A heavier tier adds random graphs and digraphs with loops up to 1,000
 vertices.
 
-Enumeration: complete output sets compared with C `geng` for
+Enumeration: complete output sets compared with the C original for
 
 - every connectivity flag, degree interval and edge interval through order 7
   (over 20,000 requests);

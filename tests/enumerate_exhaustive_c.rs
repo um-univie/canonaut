@@ -1,8 +1,9 @@
-//! Exhaustive differential tests of graph enumeration against C nauty 2.8.9
-//! `geng`.
+//! Exhaustive differential tests of graph enumeration against the C original
+//! of this port, nauty 2.8.9's `geng`.
 //!
-//! Requires the C oracle setup of `geng_c_reference` (`GENG_REFERENCE` pointing
-//! at the pinned C `geng` executable) and the `c-nauty-bench` feature.
+//! Requires the C oracle setup of `enumerate_c_reference`
+//! (`C_ENUMERATION_REFERENCE` pointing at the C original's executable) and the
+//! `c-nauty-bench` feature.
 //!
 //! For each connectivity flag and degree interval, C generates every edge count
 //! once (with canonical labels, `-l`); its graphs are grouped by edge count.
@@ -91,8 +92,8 @@ fn oracle_range<K: Key>(
     max_degree: Option<usize>,
     edges: (usize, usize),
 ) -> Oracle<K> {
-    let executable = std::env::var_os("GENG_REFERENCE")
-        .expect("set GENG_REFERENCE to the nauty 2.8.9 geng executable");
+    let executable = std::env::var_os("C_ENUMERATION_REFERENCE")
+        .expect("set C_ENUMERATION_REFERENCE to the nauty 2.8.9 geng executable");
     let mut command = Command::new(executable);
     command.arg("-lq");
     if connected {
@@ -110,7 +111,7 @@ fn oracle_range<K: Key>(
         let message = String::from_utf8_lossy(&output.stderr);
         assert!(
             message.contains(">E"),
-            "unexpected C geng failure for n={n} c={connected} d={min_degree} D={max_degree:?}: {message}"
+            "unexpected failure of the C original for n={n} c={connected} d={min_degree} D={max_degree:?}: {message}"
         );
         return Oracle { n, by_edges: None };
     }

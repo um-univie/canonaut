@@ -1,5 +1,6 @@
-//! Full output-set comparisons, not just counts. Requires the pinned C geng
-//! executable in GENG_REFERENCE, in addition to the usual C oracle setup.
+//! Full output-set comparisons with the C original of this port, nauty 2.8.9's
+//! geng, not just counts. Requires its executable in C_ENUMERATION_REFERENCE,
+//! in addition to the usual C oracle setup.
 #![cfg(feature = "c-nauty-bench")]
 use canonaut::{
     enumerate::{EnumerateOptions, EnumeratePrune, EnumeratedGraph, GraphEnumerator},
@@ -11,7 +12,7 @@ use std::{collections::BTreeSet, ops::ControlFlow, process::Command};
 fn compare(options: EnumerateOptions) {
     compare_with(options, &[], None);
 }
-/// Compare with extra C geng switches, emulated here by `pruner`.
+/// Compare with extra switches of the C original, emulated here by `pruner`.
 fn compare_with(
     options: EnumerateOptions,
     flags: &[&str],
@@ -37,8 +38,8 @@ fn compare_with(
         );
         return; // C reports an argument error for mathematically impossible bounds.
     }
-    let executable = std::env::var_os("GENG_REFERENCE")
-        .expect("set GENG_REFERENCE to the nauty 2.8.9 geng executable");
+    let executable = std::env::var_os("C_ENUMERATION_REFERENCE")
+        .expect("set C_ENUMERATION_REFERENCE to the nauty 2.8.9 geng executable");
     let mut command = Command::new(executable);
     command.arg("-lq");
     command.args(flags);
@@ -60,7 +61,7 @@ fn compare_with(
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
-        "C geng failed: {}",
+        "the C original failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let expected: BTreeSet<_> = output
@@ -261,7 +262,7 @@ fn connected_requests_through_complements() {
     }
 }
 
-/// Forbidden-subgraph switches of C geng, reproduced by pruning hooks.
+/// Forbidden-subgraph switches of the C original, reproduced by pruning hooks.
 struct Forbid {
     triangles: bool,
     squares: bool,

@@ -20,20 +20,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   at construction. Sparse6 output is not supported.
 - Graphs with more than half of the possible edges are generated as
   complements of sparser ones, and trees have their own path. Timings
-  against C geng are in `docs/performance.md`.
+  against the C original are in `docs/performance.md`.
 - Triangle-free, square-free and bipartite graphs:
   `EnumerateOptions::triangle_free`, `square_free` and `bipartite`, and the
-  options `-t`, `-f` and `-b`. They perform the same as C geng (1.04–1.10
+  options `-t`, `-f` and `-b`. They perform the same as the C original (1.04–1.10
   times as fast on `-ut 13`, `-uf 13`, `-ub 13`, `-utf 15` and `-ucb 14`).
 - `res/mod` splitting (`EnumerateOptions::res` and `modulus`, the `res/mod`
   argument, and `res=`/`modulus=` in Python) divides a request into disjoint
-  parts that can run in parallel. The parts differ from C geng's. At order 11
-  with modulus 8, the largest part is about 1.3 times the smallest.
-- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait provide C
-  geng's `PREPRUNE` and `PRUNE` hooks. They are called on the same graphs in
+  parts that can run in parallel. The parts differ from the C original's. At
+  order 11 with modulus 8, the largest part is about 1.3 times the smallest.
+- `GraphEnumerator::generate_pruned` and the `EnumeratePrune` trait provide
+  the C original's `PREPRUNE` and `PRUNE` hooks. They are called on the same graphs in
   the same order as in C, so a hook can keep state from one order to the next.
-- Tests against C geng 2.8.9: complete output sets for every connectivity
-  flag, degree interval and edge interval through order 7, every degree
+- Tests against the C original from nauty 2.8.9: complete output sets for
+  every connectivity flag, degree interval and edge interval through order 7, every degree
   interval at order 8, the restricted classes through order 9, small table
   budgets and early stops, with heavier tiers behind `--include-ignored`.
 
@@ -114,8 +114,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dense search does not use it.
 - `rand` is used without default features, so `getrandom` and
   `rand_chacha` are no longer dependencies. Generated graphs are unchanged.
-- `docs/performance.md` summarizes timings against C nauty, sparsenauty and
-  geng and the checks against C. It replaces the review notes in `repro/`,
+- `docs/performance.md` summarizes timings against C nauty, its sparse backend
+  and its graph generator, and the checks against C. It replaces the review notes in `repro/`,
   which now holds only the paper's scripts and data and is no longer part of
   the published crate.
 - The measurement binaries `memcheck` and `profile` need the new `dev-tools`

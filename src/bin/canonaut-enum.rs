@@ -9,6 +9,7 @@ use std::{
 
 const HELP: &str = "Usage: canonaut-enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [res/mod] [file]
 Generate one representative of each simple undirected graph isomorphism class.
+A port of nauty's geng; the options follow the C original.
   -c       connected graphs only
   -t       triangle-free graphs only
   -f       4-cycle-free graphs only
@@ -19,13 +20,13 @@ Generate one representative of each simple undirected graph isomorphism class.
   -l       canonically label output graphs
   -u       count only; do not write graphs
   -q       suppress the summary on stderr
-  -h       prepend a >>graph6<< header (as in C geng)
+  -h       prepend a >>graph6<< header (as in the C original)
   --help   show this help
   --table-memory-mib=N  subset-table budget (default 256 MiB)
 An edge argument E means exactly E edges; MIN:MAX is inclusive. MIN: and
 MIN:0 (when MIN > 0) have no upper bound. res/mod generates part res of mod
-disjoint parts whose union is the whole output (parts differ from C geng's).
-Output defaults to stdout; use '-' as the file for stdout.
+disjoint parts whose union is the whole output (the parts differ from the C
+original's). Output defaults to stdout; use '-' as the file for stdout.
 Orders: 1 through the machine word size. Large subset tables are rejected
 before allocation. Sparse6 and other restricted classes are unsupported.
 ";

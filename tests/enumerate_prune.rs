@@ -269,7 +269,7 @@ fn pruned_and_plain_runs_share_a_generator() {
 }
 
 #[test]
-fn order_one_bypasses_hooks_like_c_geng() {
+fn order_one_bypasses_hooks_like_the_c_original() {
     let mut always = Reject {
         stage: Stage::Post,
         bad: |_| true,

@@ -490,7 +490,7 @@ fn enumerate_options(
 }
 
 /// One representative of each isomorphism class of simple undirected graphs
-/// on `n` vertices (as nauty's geng does). Bounds are inclusive.
+/// on `n` vertices (ported from nauty's geng). Bounds are inclusive.
 ///
 /// Yields each graph as a list of edges ``(u, v)`` with ``u < v``, or as
 /// graph6 bytes without a newline when ``graph6=True``. Generation runs ahead

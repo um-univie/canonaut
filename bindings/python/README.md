@@ -57,7 +57,7 @@ r = canonaut.canonize(nx.petersen_graph())
 ### Generating graphs, graph6 and group orders
 
 ```python
-# One graph per isomorphism class (as nauty's geng does), streamed as edge lists
+# One graph per isomorphism class (ported from nauty's geng), streamed as edge lists
 for edges in canonaut.enumerate_graphs(7, connected=True, max_degree=3):
     ...
 canonaut.count_graphs(10)                         # (12005168, [counts per edge count])

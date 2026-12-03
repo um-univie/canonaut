@@ -351,7 +351,7 @@ def enumerate_graphs(
 ):
     """
     Iterate over one graph from each isomorphism class on ``n`` vertices
-    (as nauty's ``geng`` does). All bounds are inclusive.
+    (ported from nauty's ``geng``). All bounds are inclusive.
 
     Each graph is a list of edges ``(u, v)`` with ``0 <= u < v < n``, or graph6
     bytes without a newline if ``graph6=True``. Generation runs ahead on a
@@ -365,13 +365,13 @@ def enumerate_graphs(
     min_degree, max_degree : int, optional
     triangle_free, square_free, bipartite : bool
         Restrict to graphs without triangles, without 4-cycles, or bipartite
-        graphs (C geng's ``-t``, ``-f``, ``-b``).
+        graphs (the C original's ``-t``, ``-f``, ``-b``).
     canonical : bool
         Canonically label each graph.
     graph6 : bool
         Yield graph6 bytes instead of edge lists.
     res, modulus : int
-        Generate only part ``res`` of ``modulus`` disjoint parts (C geng's
+        Generate only part ``res`` of ``modulus`` disjoint parts (the C original's
         ``res/mod``); the parts together give the whole output, so they can
         run in separate processes or threads.
 

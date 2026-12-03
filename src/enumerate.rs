@@ -18,13 +18,13 @@
 //!
 //! Orders are limited to one machine word (32 or 64 vertices). Subset tables
 //! can grow exponentially; construction checks a configurable memory budget
-//! before allocating them. Output order is not an API guarantee.
-//! Triangle-free, 4-cycle-free and bipartite graphs (C geng's `-t`, `-f`,
-//! `-b`) are built in; [`GraphEnumerator::generate_pruned`] provides C geng's
+//! before allocating them. Output order is not an API guarantee. Triangle-free,
+//! 4-cycle-free and bipartite graphs (the C original's `-t`, `-f`, `-b`) are
+//! built in; [`GraphEnumerator::generate_pruned`] provides the C original's
 //! `PRUNE` and `PREPRUNE` hooks for other hereditary restrictions.
 //! [`EnumerateOptions::res`] and [`EnumerateOptions::modulus`] split a request
-//! into disjoint parts that can run in parallel, as C geng's `res/mod` does.
-//! Sparse6 output is not supported.
+//! into disjoint parts that can run in parallel, as the C original's `res/mod`
+//! does. Sparse6 output is not supported.
 
 use crate::{
     refine::GraphContext,
@@ -122,16 +122,16 @@ fn bit(v: usize) -> usize {
     1usize << (MAX_ORDER - 1 - v)
 }
 
-/// Rejection hooks matching C geng's compile-time `PREPRUNE` and `PRUNE`
+/// Rejection hooks matching the C original's compile-time `PREPRUNE` and `PRUNE`
 /// services, for [`GraphEnumerator::generate_pruned`]. Each receives a graph of `n`
-/// vertices, in construction labelling, and the target order; returning
-/// `true` rejects that graph and everything that would be built from it.
+/// vertices, in construction labelling, and the target order; returning `true`
+/// rejects that graph and everything that would be built from it.
 ///
 /// Vertices are added in order 0, 1, 2, ..., so every graph passed is an
 /// induced subgraph of all its descendants, and vertex `n - 1` is the one just
 /// added. Rejecting by a hereditary property (one closed under deleting
 /// vertices) therefore yields exactly the graphs with that property. The call
-/// order matches C geng, so hooks may cache per-order state derived
+/// order matches the C original, so hooks may cache per-order state derived
 /// incrementally from the parent's call:
 ///
 /// * `preprune` is called on each candidate child of orders 2..=target before
@@ -141,8 +141,8 @@ fn bit(v: usize) -> usize {
 ///   1..target, before its children (only if it has a feasible extension),
 ///   and on each accepted graph of the target order, before output.
 ///
-/// As in C geng, a target order of 1 emits its single graph without calling
-/// either hook.
+/// As in the C original, a target order of 1 emits its single graph without
+/// calling either hook.
 pub trait EnumeratePrune {
     /// Called on each candidate child before its canonicity test; return
     /// `true` to reject it. The default accepts every graph.
@@ -173,9 +173,9 @@ impl<P: EnumeratePrune + ?Sized> EnumeratePrune for &mut P {
 /// The restricted classes in [`EnumerateOptions`]. Each class is hereditary, and
 /// adjoining a vertex joined to S to a graph in the class stays in it exactly
 /// when no two members of S conflict: for triangle-free graphs, when they are
-/// adjacent; for 4-cycle-free graphs, when they share a neighbor; for
-/// bipartite graphs, when they lie on opposite sides of one component. So
-/// `extend` enumerates only the subsets without a conflicting pair, as C geng
+/// adjacent; for 4-cycle-free graphs, when they share a neighbor; for bipartite
+/// graphs, when they lie on opposite sides of one component. So `extend`
+/// enumerates only the subsets without a conflicting pair, as the C original
 /// restricts its candidate neighbourhoods, instead of testing each child.
 #[derive(Clone, Copy, Debug)]
 struct ClassFilter {
@@ -282,23 +282,23 @@ impl Subsets {
 pub struct EnumerateOptions {
     /// Number of vertices, from 1 to the machine word size (64 or 32).
     pub order: usize,
-    /// Fewest edges (C geng's `mine` in `mine:maxe`). Defaults to 0.
+    /// Fewest edges (the C original's `mine` in `mine:maxe`). Defaults to 0.
     pub min_edges: usize,
     /// Most edges, or `None` for no upper bound.
     pub max_edges: Option<usize>,
-    /// Smallest vertex degree (C geng `-d`). Defaults to 0.
+    /// Smallest vertex degree (the C original's `-d`). Defaults to 0.
     pub min_degree: usize,
-    /// Largest vertex degree (C geng `-D`), or `None` for no bound.
+    /// Largest vertex degree (the C original's `-D`), or `None` for no bound.
     pub max_degree: Option<usize>,
-    /// Only connected graphs (C geng `-c`).
+    /// Only connected graphs (the C original's `-c`).
     pub connected: bool,
     /// Canonically label each output using the uncoloured dense algorithm.
     pub canonical: bool,
-    /// Only graphs without triangles (C geng `-t`).
+    /// Only graphs without triangles (the C original's `-t`).
     pub triangle_free: bool,
-    /// Only graphs without 4-cycles (C geng `-f`).
+    /// Only graphs without 4-cycles (the C original's `-f`).
     pub square_free: bool,
-    /// Only bipartite graphs (C geng `-b`).
+    /// Only bipartite graphs (the C original's `-b`).
     pub bipartite: bool,
     /// Maximum total bytes of subset, subset-orbit, and lookup table storage.
     /// Other working storage is O(order²). Defaults to 256 MiB.
@@ -310,7 +310,7 @@ pub struct EnumerateOptions {
     /// during generation, after earlier graphs were emitted, if its largest
     /// lists do not fit.
     pub table_memory_limit: usize,
-    /// Generate only part `res` of `modulus` disjoint parts (C geng's
+    /// Generate only part `res` of `modulus` disjoint parts (the C original's
     /// `res/mod`). The parts for `res` in `0..modulus` together give exactly
     /// the unsplit output, so they can run in parallel. Defaults to `0` of `1`.
     pub res: u64,
@@ -1039,7 +1039,8 @@ impl Search {
         if code < 0 {
             return Ok(false);
         }
-        // geng's cheap acceptance criterion for small nontrivial cells.
+        // The C original's cheap acceptance criterion for small nontrivial
+        // cells.
         let mut cheap = code > 0 || n - cells <= 4;
         if !cheap && n - cells == 5 {
             // Start of the last cell: one past the previous cell end.
@@ -1187,8 +1188,9 @@ impl Engine {
             list_budget,
         })
     }
-    // geng's xbnds: every later extension must preserve the maximum-degree
-    // construction rule while reaching the requested edge interval.
+    // The C original's xbnds: every later extension must preserve the
+    // maximum-degree construction rule while reaching the requested edge
+    // interval.
     fn bounds(&self, n: usize, edges: usize, degree: usize) -> Option<(usize, usize)> {
         let mut lower = if n == 1 {
             0
@@ -1419,8 +1421,9 @@ impl Worker {
         if lower > upper {
             return Ok(());
         }
-        // C geng calls PRUNE here, on entry to every node that has a feasible
-        // extension, so the parent's call always precedes its children's.
+        // The C original calls PRUNE here, on entry to every node that has a
+        // feasible extension, so the parent's call always precedes its
+        // children's.
         if out.pruner.prune(
             EnumeratedGraph {
                 adjacency: &graph[..n],
@@ -1644,8 +1647,9 @@ impl Worker {
             child[n] |= bit(v);
             child_degrees[v] += 1;
         }
-        // C geng calls PREPRUNE on every candidate before its canonicity
-        // test; an accepted intermediate candidate is extended immediately.
+        // The C original calls PREPRUNE on every candidate before its
+        // canonicity test; an accepted intermediate candidate is extended
+        // immediately.
         if out.pruner.preprune(
             EnumeratedGraph {
                 adjacency: &child[..n + 1],
@@ -1941,8 +1945,9 @@ impl GraphEnumerator {
     ) -> Result<EnumerationStats, EnumerateError> {
         self.run(visitor, ())
     }
-    /// Like [`generate`](Self::generate), with C geng's `PREPRUNE` and `PRUNE`
-    /// hooks; see [`EnumeratePrune`]. Counts include only graphs that pass both.
+    /// Like [`generate`](Self::generate), with the C original's `PREPRUNE` and
+    /// `PRUNE` hooks; see [`EnumeratePrune`]. Counts include only graphs that
+    /// pass both.
     ///
     /// A generator that would produce some graphs as complements builds, on
     /// the first pruned call, a second set of tables without complements, so
@@ -2043,8 +2048,9 @@ fn distance_invariant(graph: &[usize], values: &mut Graph) -> bool {
     true
 }
 
-// geng's level-zero refinex. Besides refining the partition it rejects as soon
-// as the added vertex cannot belong to the last cell of a canonical labeling.
+// The C original's level-zero refinex. Besides refining the partition it
+// rejects as soon as the added vertex cannot belong to the last cell of a
+// canonical labeling.
 //
 // The partition is held as vertex masks per cell start (`cell_at`) plus the
 // cell-end mask `ends`, instead of nauty's lab/ptn. This yields the same cells
