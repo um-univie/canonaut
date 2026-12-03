@@ -92,10 +92,25 @@ canonaut.canonize(edges, directed=True)
 Detected automatically for graph-like objects exposing `.is_directed()` (e.g.
 `networkx.DiGraph`).
 
-`networkx.MultiGraph` and `MultiDiGraph` are rejected because parallel edges
-cannot be represented. Convert explicitly to `nx.Graph` or `nx.DiGraph` if
-discarding edge multiplicities is intended. Duplicate pairs in a simple-graph
-edge list still denote a single edge.
+### Edge colors and multigraphs
+
+```python
+# Acetaldehyde's heavy atoms: a single C-C bond and a double C=O bond.
+canonaut.canonize(
+    [("C1", "C2"), ("C2", "O")],
+    colors={"C1": "C", "C2": "C", "O": "O"},
+    edge_colors={("C1", "C2"): 1, ("C2", "O"): 2},
+)
+```
+
+`edge_colors` is a dict `{(u, v): color}` or a list aligned with the edges.
+Automorphisms and isomorphisms preserve edge colors, and
+`canonical_edge_colors` gives the color of each canonical edge. A
+`networkx.MultiGraph` or `MultiDiGraph` uses each edge's multiplicity as its
+color. Edge colors use nauty's layering method on the sparse backend, so the
+canonical form of an edge-colored graph differs from that of the plain graph
+even when all edges have one color. Duplicate pairs in a plain edge list
+still denote a single edge.
 
 ### Fixed vertex colors and canonical keys
 

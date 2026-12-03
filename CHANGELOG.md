@@ -22,6 +22,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `graph6::RecordReader` and `parse_record` read any mix of the three
   formats as `graph6::Record`s.
 - `SparseGraph::from_dense` and `DenseGraph::from_sparse`.
+- Edge colors and multigraphs: `edge_colored::EdgeColoredGraph` and
+  `EdgeColoredCanonizer` give canonical forms, automorphism groups and
+  isomorphism tests that preserve edge colors (such as bond orders), using
+  the layering method from nauty's User's Guide. Checked against brute force
+  over all permutations of small graphs. In Python, `canonize`,
+  `automorphism_group_order` and `are_isomorphic` take `edge_colors`, and
+  `networkx` multigraphs use their edge multiplicities as colors instead of
+  being rejected.
 - The command-line tool reads all three formats, writes each graph in the
   format it was read in unless `--output=FORMAT` is given, and has a
   `convert` command. Graphs with loops are canonized in digraph mode, as in

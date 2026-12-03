@@ -2,8 +2,9 @@
 Python bindings for canonaut, a safe Rust port of nauty.
 
 High-level API (this module): works with arbitrary hashable node labels
-(ints, strings, tuples, ...), dict-based vertex colors, and duck-types
-networkx-like graph objects. See `canonize()`, `are_isomorphic()` and
+(ints, strings, tuples, ...), dict-based vertex and edge colors, and
+duck-types networkx-like graph objects, including multigraphs (whose edge
+multiplicities act as edge colors). See `canonize()`, `are_isomorphic()` and
 `automorphism_group_order()`. `enumerate_graphs()` generates nonisomorphic
 graphs, and `from_graph6()`/`to_graph6()` read and write graph6.
 
@@ -31,17 +32,20 @@ _UNCOLORED = object()
 
 
 def _graph_like(g):
-    """Duck-type networkx-like graph objects: anything with .edges()/.nodes()."""
+    """Duck-type networkx-like graph objects: anything with .edges()/.nodes().
+
+    Returns (edges, nodes, directed, multigraph) or None. A multigraph's
+    edges() lists each parallel edge, so repeated pairs carry multiplicity.
+    """
     if isinstance(g, (list, tuple)):
         return None
     if not (hasattr(g, "edges") and hasattr(g, "nodes")):
         return None
     is_multigraph = getattr(g, "is_multigraph", None)
-    if callable(is_multigraph) and is_multigraph():
-        raise TypeError("multigraphs are not supported; convert explicitly to a simple graph")
+    multigraph = bool(callable(is_multigraph) and is_multigraph())
     is_directed = getattr(g, "is_directed", None)
     directed = is_directed() if callable(is_directed) else None
-    return list(g.edges()), list(g.nodes()), directed
+    return list(g.edges()), list(g.nodes()), directed, multigraph
 
 
 def _resolve_nodes(edges, nodes):
@@ -111,21 +115,85 @@ def _resolve_colors(colors, node_list):
     return [ids[tokens[value]] for value in raw_values], palette
 
 
-def _prepare(edges, nodes, colors, directed):
-    """Resolve a graph and coloring to integer vertices for the raw API."""
+class _Prepared:
+    __slots__ = (
+        "node_list",
+        "edge_idx",
+        "color_idx",
+        "color_palette",
+        "directed",
+        "colored_edges",
+        "edge_palette",
+        "edge_values",
+    )
+
+
+def _resolve_edge_colors(edge_colors, edges, edge_idx, directed, multigraph):
+    """(u, v, color id) triples, the sorted palette of color tokens and the
+    value of each id, or (None, None, None) for a plain graph."""
+    if edge_colors is None and not multigraph:
+        return None, None, None
+    if edge_colors is None:
+        # Multiplicity of each pair, counting (u, v) and (v, u) together
+        # unless directed.
+        counts = {}
+        for u, v in edge_idx:
+            key = (u, v) if directed or u <= v else (v, u)
+            counts[key] = counts.get(key, 0) + 1
+        pairs = list(counts)
+        raw_values = [counts[pair] for pair in pairs]
+    else:
+        pairs = edge_idx
+        if hasattr(edge_colors, "get"):
+            raw_values = []
+            for u, v in edges:
+                value = edge_colors.get((u, v), _UNCOLORED)
+                if value is _UNCOLORED and not directed:
+                    value = edge_colors.get((v, u), _UNCOLORED)
+                raw_values.append(value)
+        else:
+            raw_values = list(edge_colors)
+            if len(raw_values) != len(edges):
+                raise ValueError(
+                    f"edge_colors has length {len(raw_values)} but there are "
+                    f"{len(edges)} edges"
+                )
+    tokens = {}
+    for value in raw_values:
+        if value not in tokens:
+            tokens[value] = _encode_color(value)
+    palette = sorted(set(tokens.values()))
+    ids = {token: index for index, token in enumerate(palette)}
+    values = [None] * len(palette)
+    for value, token in tokens.items():
+        values[ids[token]] = None if value is _UNCOLORED else value
+    triples = [(u, v, ids[tokens[value]]) for (u, v), value in zip(pairs, raw_values)]
+    return triples, palette, values
+
+
+def _prepare(edges, nodes, colors, directed, edge_colors=None):
+    """Resolve a graph and its colorings to integer vertices for the raw API."""
+    multigraph = False
     like = _graph_like(edges)
     if like is not None:
-        edges, inferred_nodes, inferred_directed = like
+        edges, inferred_nodes, inferred_directed, multigraph = like
         if nodes is None:
             nodes = inferred_nodes
         if inferred_directed is not None:
             directed = inferred_directed
     edges = list(edges)
-    node_list = _resolve_nodes(edges, nodes)
-    index_of = {node: i for i, node in enumerate(node_list)}
-    edge_idx = [(index_of[u], index_of[v]) for u, v in edges]
-    color_idx, color_palette = _resolve_colors(colors, node_list)
-    return node_list, edge_idx, color_idx, color_palette, directed
+    prepared = _Prepared()
+    prepared.node_list = _resolve_nodes(edges, nodes)
+    index_of = {node: i for i, node in enumerate(prepared.node_list)}
+    prepared.edge_idx = [(index_of[u], index_of[v]) for u, v in edges]
+    prepared.color_idx, prepared.color_palette = _resolve_colors(colors, prepared.node_list)
+    prepared.directed = directed
+    (
+        prepared.colored_edges,
+        prepared.edge_palette,
+        prepared.edge_values,
+    ) = _resolve_edge_colors(edge_colors, edges, prepared.edge_idx, directed, multigraph)
+    return prepared
 
 
 class CanonResult:
@@ -142,6 +210,9 @@ class CanonResult:
     canonical_edges : list[tuple[int, int]]
         Edges of the canonical form, on canonical positions ``0..n-1``. They
         do not depend on your node labels.
+    canonical_edge_colors : list or None
+        For edge-colored graphs and multigraphs, the color (or multiplicity)
+        of each edge in ``canonical_edges``; otherwise ``None``.
     group_size1, group_size2 : float, int
         ``|Aut(G)| ~= group_size1 * 10**group_size2``.
     num_generators, num_orbits : int
@@ -154,6 +225,7 @@ class CanonResult:
         "labeling",
         "orbits",
         "canonical_edges",
+        "canonical_edge_colors",
         "group_size1",
         "group_size2",
         "num_generators",
@@ -161,12 +233,21 @@ class CanonResult:
         "generators",
         "_raw",
         "_color_palette",
+        "_edge_palette",
     )
 
-    def __init__(self, raw_result: _RawCanonResult, node_list: list, color_palette=None):
+    def __init__(
+        self,
+        raw_result: _RawCanonResult,
+        node_list: list,
+        color_palette=None,
+        edge_palette=None,
+        edge_values=None,
+    ):
         n = len(node_list)
         self._raw = raw_result
         self._color_palette = color_palette
+        self._edge_palette = edge_palette
         # PyO3 Vec getters copy the list; fetch each once to keep conversion linear.
         raw_labeling = raw_result.labeling
         raw_orbits = raw_result.orbits
@@ -176,6 +257,10 @@ class CanonResult:
             groups.setdefault(raw_orbits[v], []).append(node_list[v])
         self.orbits = list(groups.values())
         self.canonical_edges = raw_result.canonical_edges
+        raw_edge_colors = raw_result.canonical_edge_colors
+        self.canonical_edge_colors = (
+            None if raw_edge_colors is None else [edge_values[color] for color in raw_edge_colors]
+        )
         self.group_size1 = raw_result.group_size1
         self.group_size2 = raw_result.group_size2
         self.num_generators = raw_result.num_generators
@@ -190,6 +275,8 @@ class CanonResult:
         key = self._raw.canonical_bytes()
         if self._color_palette is not None:
             key += _pack_color_parts(b"COL\x01", self._color_palette)
+        if self._edge_palette is not None:
+            key += _pack_color_parts(b"ECOL\x01", self._edge_palette)
         return key
 
     def __repr__(self) -> str:
@@ -200,7 +287,9 @@ class CanonResult:
         )
 
 
-def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False):
+def canonize(
+    edges, *, nodes=None, colors=None, edge_colors=None, directed=False, generators=False
+):
     """
     Compute the canonical form of a graph with arbitrary hashable node labels.
 
@@ -209,8 +298,8 @@ def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False
     edges : iterable of (node, node) pairs, or a graph-like object
         Edge list, or any object exposing ``.edges()``/``.nodes()`` (e.g. a
         ``networkx.Graph``/``DiGraph``). Nodes can be any hashable value.
-        Multigraph objects are rejected; convert them explicitly to simple
-        graphs if edge multiplicities should be discarded.
+        Multigraph objects (``networkx.MultiGraph``) are canonized with each
+        edge's multiplicity as its color.
     nodes : iterable, optional
         All nodes, in the order you want them considered. Only needed to
         include isolated vertices or to fix the order.
@@ -223,6 +312,15 @@ def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False
         color values are fixed labels across graphs. Vertices with different
         colors are never mapped onto each other by any automorphism, and the
         canonical form respects the coloring.
+    edge_colors : dict or sequence, optional
+        Edge colors, such as bond orders. As a dict ``{(u, v): color}``
+        (either orientation for undirected graphs), edges not present get an
+        implicit shared color. As a sequence: one color per edge, aligned
+        with `edges`. Colors take the same values as vertex colors and are
+        fixed labels across graphs. Automorphisms and isomorphisms preserve
+        edge colors; ``canonical_edge_colors`` lists them for the canonical
+        form. Uses nauty's layering method on the sparse backend, so the
+        canonical form differs from the plain one even with a single color.
     directed : bool, optional
         Treat edges as one-directional. Overridden if `edges` is a
         graph-like object exposing ``.is_directed()``.
@@ -245,39 +343,69 @@ def canonize(edges, *, nodes=None, colors=None, directed=False, generators=False
     ... )
     >>> r2.num_orbits
     4
+    >>> bonds = canonaut.canonize(
+    ...     [("C1", "C2"), ("C2", "O")], edge_colors={("C1", "C2"): 1, ("C2", "O"): 2}
+    ... )
+    >>> sorted(bonds.canonical_edge_colors)
+    [1, 2]
     """
-    node_list, edge_idx, color_idx, color_palette, directed = _prepare(
-        edges, nodes, colors, directed
-    )
-    n = len(node_list)
-    raw_result = raw.canonize(
-        n, edge_idx, directed=directed, generators=generators, colors=color_idx
-    )
-    return CanonResult(raw_result, node_list, color_palette)
+    p = _prepare(edges, nodes, colors, directed, edge_colors)
+    n = len(p.node_list)
+    if p.colored_edges is not None:
+        raw_result = raw.canonize_edge_colored(
+            n, p.colored_edges, directed=p.directed, generators=generators, colors=p.color_idx
+        )
+    else:
+        raw_result = raw.canonize(
+            n, p.edge_idx, directed=p.directed, generators=generators, colors=p.color_idx
+        )
+    return CanonResult(raw_result, p.node_list, p.color_palette, p.edge_palette, p.edge_values)
 
 
-def are_isomorphic(edges1, edges2, *, nodes1=None, nodes2=None, directed=False):
+def are_isomorphic(
+    edges1,
+    edges2,
+    *,
+    nodes1=None,
+    nodes2=None,
+    directed=False,
+    edge_colors1=None,
+    edge_colors2=None,
+):
     """
     Test whether two graphs (arbitrary hashable node labels) are isomorphic.
 
     Parameters
     ----------
     edges1, edges2 : iterable of (node, node) pairs, or graph-like objects
-        Multigraph objects are rejected.
+        Multigraph objects compare edge multiplicities.
     nodes1, nodes2 : iterable, optional
         Full node sets, only needed for isolated vertices or an explicit order.
     directed : bool, optional
         Overridden per-graph if that graph is a graph-like object exposing
         ``.is_directed()``.
+    edge_colors1, edge_colors2 : dict or sequence, optional
+        Edge colors of each graph, as for `canonize`; isomorphisms must
+        preserve them.
 
     Returns
     -------
     bool
     """
+    if (
+        edge_colors1 is not None
+        or edge_colors2 is not None
+        or _is_multigraph(edges1)
+        or _is_multigraph(edges2)
+    ):
+        first = canonize(edges1, nodes=nodes1, edge_colors=edge_colors1, directed=directed)
+        second = canonize(edges2, nodes=nodes2, edge_colors=edge_colors2, directed=directed)
+        return first.canonical_bytes() == second.canonical_bytes()
+
     directed1 = directed2 = directed
     like1 = _graph_like(edges1)
     if like1 is not None:
-        edges1, inferred_nodes1, inferred_directed1 = like1
+        edges1, inferred_nodes1, inferred_directed1, _ = like1
         if nodes1 is None:
             nodes1 = inferred_nodes1
         if inferred_directed1 is not None:
@@ -285,7 +413,7 @@ def are_isomorphic(edges1, edges2, *, nodes1=None, nodes2=None, directed=False):
 
     like2 = _graph_like(edges2)
     if like2 is not None:
-        edges2, inferred_nodes2, inferred_directed2 = like2
+        edges2, inferred_nodes2, inferred_directed2, _ = like2
         if nodes2 is None:
             nodes2 = inferred_nodes2
         if inferred_directed2 is not None:
@@ -312,12 +440,18 @@ def are_isomorphic(edges1, edges2, *, nodes1=None, nodes2=None, directed=False):
     )
 
 
-def automorphism_group_order(edges, *, nodes=None, colors=None, directed=False):
+def _is_multigraph(g):
+    like = _graph_like(g)
+    return like is not None and like[3]
+
+
+def automorphism_group_order(edges, *, nodes=None, colors=None, edge_colors=None, directed=False):
     """
     Exact order of the automorphism group, as a Python ``int``.
 
-    Takes the same graph, ``nodes``, ``colors`` and ``directed`` arguments as
-    `canonize`; with colors, only color-preserving automorphisms count.
+    Takes the same graph, ``nodes``, ``colors``, ``edge_colors`` and
+    ``directed`` arguments as `canonize`; with colors, only color-preserving
+    automorphisms count.
     Returns ``None`` if the order exceeds ``2**128 - 1``; `canonize` still
     reports the estimate ``group_size1 * 10**group_size2``.
 
@@ -327,9 +461,13 @@ def automorphism_group_order(edges, *, nodes=None, colors=None, directed=False):
     >>> canonaut.automorphism_group_order([(0, 1), (1, 2), (2, 3), (3, 0)])
     8
     """
-    node_list, edge_idx, color_idx, _, directed = _prepare(edges, nodes, colors, directed)
+    p = _prepare(edges, nodes, colors, directed, edge_colors)
+    if p.colored_edges is not None:
+        return raw.automorphism_group_order_edge_colored(
+            len(p.node_list), p.colored_edges, directed=p.directed, colors=p.color_idx
+        )
     return raw.automorphism_group_order(
-        len(node_list), edge_idx, directed=directed, colors=color_idx
+        len(p.node_list), p.edge_idx, directed=p.directed, colors=p.color_idx
     )
 
 
@@ -480,7 +618,9 @@ def to_graph6(edges, *, nodes=None):
     >>> canonaut.to_graph6([("a", "b"), ("b", "c"), ("c", "a")])
     b'Bw\\n'
     """
-    node_list, edge_idx, _, _, directed = _prepare(edges, nodes, None, False)
-    if directed:
+    p = _prepare(edges, nodes, None, False)
+    if p.directed:
         raise ValueError("graph6 encodes undirected graphs only")
-    return raw.to_graph6(len(node_list), edge_idx)
+    if p.colored_edges is not None:
+        raise ValueError("graph6 cannot encode edge multiplicities")
+    return raw.to_graph6(len(p.node_list), p.edge_idx)

@@ -198,6 +198,35 @@ manager.canonize_graph(&g); // digraph mode set automatically
 println!("|Aut| = {}", manager.statistics().group_size1); // 4.0
 ```
 
+### Edge colors and multigraphs
+
+`edge_colored::EdgeColoredGraph` stores a color per edge, such as a bond
+order, and optional vertex colors; loops and directed graphs are allowed.
+`EdgeColoredCanonizer` gives canonical forms, automorphism groups and
+isomorphism tests that preserve the colors:
+
+```rust
+use canonaut::edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph};
+
+let mut molecule = EdgeColoredGraph::new(3); // C-C=O
+molecule.add_edge(0, 1, 1);
+molecule.add_edge(1, 2, 2);
+molecule.set_vertex_colors(vec![6, 6, 8]);
+let mut canonizer = EdgeColoredCanonizer::new();
+let canonical = canonizer.canonize(&molecule);
+assert_eq!(canonizer.automorphism_group(&molecule).order(), Some(1));
+```
+
+The canonical form is itself an `EdgeColoredGraph` that can be hashed and
+compared, and `canonical.labeling` maps positions to input vertices.
+`EdgeColoredGraph::from_multigraph_edges` turns a list with repeated edges
+into a multigraph whose edge colors are multiplicities. This uses the
+layering method from nauty's User's Guide: the distinct edge colors are
+numbered 1 to m, and the graph is copied into one layer per bit of m, with
+each vertex joined to its copies. Only the order of the color values affects
+the labeling, so large values cost nothing, and the canonical form keeps the
+values themselves.
+
 ### Automorphism generators
 
 A callback with the argument order of nauty's `userautomproc` receives every
@@ -452,6 +481,7 @@ families that defeat refinement and so exercise the search itself:
 | `GraphEnumerator`, `EnumerateOptions` | `canonaut::enumerate` | Enumeration of nonisomorphic graphs |
 | `Graph6Reader` | `canonaut::graph6` | graph6 reader with line numbers in errors |
 | `RecordReader`, `Record` | `canonaut::graph6` | Reader for mixed graph6, sparse6 and digraph6 |
+| `EdgeColoredGraph`, `EdgeColoredCanonizer` | `canonaut::edge_colored` | Graphs with colored edges and multigraphs |
 | `add_one_edge`, `add_one_arc` | `canonaut::structs` | Add an edge or arc to a raw adjacency matrix |
 | `words_needed` | `canonaut::utilities` | Words per row: `⌈n / usize::BITS⌉` |
 
@@ -462,7 +492,8 @@ Everything else, such as the search and refinement kernels, is internal.
 `bindings/python` is the `canonaut` package on PyPI, built with
 [pyo3](https://pyo3.rs) and [maturin](https://www.maturin.rs). It provides
 `canonize()`, `are_isomorphic()`, `enumerate_graphs()` and graph6 functions,
-accepts any hashable node labels and works with `networkx` graphs. It is a
+accepts any hashable node labels, vertex colors and edge colors, and works
+with `networkx` graphs, including multigraphs. It is a
 separate workspace member, so a plain `cargo build` or `cargo test` at the
 root does not build it:
 

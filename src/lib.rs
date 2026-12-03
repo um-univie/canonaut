@@ -26,6 +26,7 @@
 //! | Module | Purpose |
 //! |--------|---------|
 //! | [`structs`] | Graphs and managers: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::ValidatedGraph`], [`structs::ValidatedSparseGraph`], [`structs::Statistics`] |
+//! | [`edge_colored`] | Graphs with coloured edges and multigraphs, by nauty's layering method |
 //! | [`enumerate`] | Streaming enumeration of nonisomorphic simple undirected graphs (a port of nauty's `geng`) |
 //! | [`group`] | Permutation groups from generators: order, membership, element enumeration |
 //! | [`graph6`] | graph6, sparse6 and digraph6 parsers, streaming readers and writers |
@@ -43,6 +44,7 @@
 
 pub(crate) mod bit_ops;
 pub(crate) mod consts;
+pub mod edge_colored;
 pub mod enumerate;
 pub mod generators;
 pub mod graph6;

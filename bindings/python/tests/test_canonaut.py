@@ -96,18 +96,19 @@ class TestCanonize(unittest.TestCase):
 
 
 class TestCorrectnessRegressions(unittest.TestCase):
-    def test_multigraph_objects_are_rejected_before_losing_multiplicity(self):
+    def test_multigraph_objects_keep_their_multiplicities(self):
         nx = _import_networkx_or_skip(self)
         for cls in [nx.MultiGraph, nx.MultiDiGraph]:
             a, b = cls(), cls()
             a.add_edges_from([(0, 1), (0, 1)])
             b.add_edge(0, 1)
-            for graph in [a, b, cls()]:
-                with self.assertRaisesRegex(TypeError, "multigraphs are not supported"):
-                    canonaut.canonize(graph)
-            for left, right in [(a, b), (b, a), (nx.Graph(), a)]:
-                with self.assertRaisesRegex(TypeError, "multigraphs are not supported"):
-                    canonaut.are_isomorphic(left, right)
+            self.assertEqual(canonaut.canonize(a).canonical_edge_colors, [2])
+            self.assertFalse(canonaut.are_isomorphic(a, b))
+            self.assertTrue(canonaut.are_isomorphic(a, a.copy()))
+        triangle = nx.MultiGraph([(0, 1), (0, 1), (1, 2), (2, 0)])
+        self.assertEqual(canonaut.automorphism_group_order(triangle), 2)
+        with self.assertRaisesRegex(ValueError, "multiplicities"):
+            canonaut.to_graph6(triangle)
 
     def test_directed_path_has_no_nontrivial_automorphism(self):
         r = canonaut.raw.canonize(4, [(0, 2), (1, 0)], directed=True)
@@ -237,3 +238,69 @@ def _import_networkx_or_skip(testcase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEdgeColors(unittest.TestCase):
+    def test_bond_orders(self):
+        chain = [("C1", "C2"), ("C2", "C3")]
+        single_double = {("C1", "C2"): 1, ("C2", "C3"): 2}
+        double_single = {("C2", "C3"): 1, ("C1", "C2"): 2}
+        first = canonaut.canonize(chain, edge_colors=single_double)
+        second = canonaut.canonize(chain, edge_colors=double_single)
+        self.assertEqual(first.canonical_bytes(), second.canonical_bytes())
+        self.assertEqual(sorted(first.canonical_edge_colors), [1, 2])
+        self.assertEqual(canonaut.automorphism_group_order(chain, edge_colors=single_double), 1)
+        self.assertEqual(
+            canonaut.automorphism_group_order(chain, edge_colors=[1, 1]), 2
+        )
+        self.assertTrue(
+            canonaut.are_isomorphic(
+                chain, chain, edge_colors1=single_double, edge_colors2=double_single
+            )
+        )
+
+    def test_colors_are_labels_across_graphs(self):
+        path = [(0, 1), (1, 2)]
+        self.assertFalse(
+            canonaut.are_isomorphic(path, path, edge_colors1=[1, 2], edge_colors2=[1, 3])
+        )
+        self.assertFalse(
+            canonaut.are_isomorphic(path, path, edge_colors1=["a", "b"], edge_colors2=[1, 2])
+        )
+        # Edges missing from a dict share an implicit color.
+        partial = canonaut.canonize(path, edge_colors={(0, 1): "x"})
+        self.assertEqual(sorted(partial.canonical_edge_colors, key=str), [None, "x"])
+
+    def test_matches_brute_force_on_small_graphs(self):
+        import itertools
+        import random
+
+        rng = random.Random(7)
+        for _ in range(200):
+            n = rng.randint(1, 5)
+            pairs = [(u, v) for u in range(n) for v in range(u + 1, n) if rng.random() < 0.5]
+            colors = [rng.choice([1, 2, 3]) for _ in pairs]
+            key = {(u, v): c for (u, v), c in zip(pairs, colors)}
+
+            def image(p):
+                return {tuple(sorted((p[u], p[v]))): c for (u, v), c in key.items()}
+
+            count = sum(1 for p in itertools.permutations(range(n)) if image(p) == key)
+            self.assertEqual(
+                canonaut.automorphism_group_order(pairs, nodes=range(n), edge_colors=colors),
+                count,
+            )
+            p = list(range(n))
+            rng.shuffle(p)
+            moved = image(p)
+            a = canonaut.canonize(pairs, nodes=range(n), edge_colors=colors)
+            b = canonaut.canonize(list(moved), nodes=range(n), edge_colors=list(moved.values()))
+            self.assertEqual(a.canonical_bytes(), b.canonical_bytes())
+
+    def test_generators_and_orbits(self):
+        star = [(0, 1), (0, 2), (0, 3)]
+        r = canonaut.canonize(star, edge_colors=[1, 1, 2], generators=True)
+        self.assertEqual(r.num_orbits, 3)
+        self.assertEqual(sorted(map(sorted, r.orbits)), [[0], [1, 2], [3]])
+        self.assertEqual(len(r.generators), 1)
+        self.assertEqual(r.group_size1, 2.0)
