@@ -29,13 +29,37 @@ writes graph6, and computes full permutation groups.
 
 ```sh
 cargo add canonaut          # Rust library
-cargo install canonaut      # the canonaut-enum command-line tool
+cargo install canonaut      # the canonaut command-line tool
 pip install canonaut        # Python bindings
 ```
 
 A plain build is pure Rust with no C dependencies. It also builds for 32-bit
 targets and `wasm32-unknown-unknown`, with the same canonical labelings as on
 64-bit targets.
+
+## Command-line tool
+
+`cargo install canonaut` installs `canonaut`. It reads and writes graph6, one
+graph per line, from files or standard input:
+
+```sh
+canonaut canon graphs.g6            # canonical form of each graph
+canonaut canon -l graphs.g6         # ... followed by the canonical labeling
+canonaut aut -go graphs.g6          # group order, generators and orbits
+canonaut classes -c graphs.g6       # one graph per isomorphism class, with counts
+canonaut iso first.g6 second.g6     # yes/no for each pair of graphs
+canonaut enum -c 8                  # connected graphs on 8 vertices
+canonaut gen paley 13 | canonaut aut
+```
+
+`canon`, `aut`, `iso` and `classes` take `-s` for the sparse backend and
+`--colors=0,0,1,...` for vertex colors. The canonical forms are the same as
+nauty's `labelg` writes (`labelg -S` with `-s`), so they can be compared with
+files made by nauty. The sparse and dense forms differ from each other.
+`iso` exits with status 1 if some pair is not isomorphic. `gen` writes the
+families of the `generators` module: empty, complete, path, cycle, star,
+random, CFI, Hadamard and Paley graphs. `canonaut COMMAND --help` lists all
+options.
 
 ## Building a graph
 
@@ -272,16 +296,16 @@ number of graphs per edge count, and a generator can run again after it
 finishes or is stopped. Bounds that no graph meets give zero graphs; a lower
 bound above its upper bound is an error.
 
-The command-line tool `canonaut-enum` takes the C original's options:
+On the command line, `canonaut enum` takes the C original's options:
 
 ```sh
-canonaut-enum -c 8 > connected8.g6        # connected graphs on 8 vertices
-canonaut-enum -qu -d3 -D3 10              # count cubic graphs on 10 vertices
-canonaut-enum -l 7 8:12 > canonical7.g6   # 8 to 12 edges, canonically labeled
+canonaut enum -c 8 > connected8.g6        # connected graphs on 8 vertices
+canonaut enum -qu -d3 -D3 10              # count cubic graphs on 10 vertices
+canonaut enum -l 7 8:12 > canonical7.g6   # 8 to 12 edges, canonically labeled
 ```
 
 It supports `-c`, `-t`, `-f`, `-b`, `-d#`, `-D#`, `-u`, `-l`, `-q`, `-g`, `-h`
-and `res/mod` (see `canonaut-enum --help`) and writes graph6, one graph per
+and `res/mod` (see `canonaut enum --help`) and writes graph6, one graph per
 line. `-u` only counts and `-q` drops the summary on stderr. An edge argument
 `E` means exactly `E` edges and `MIN:MAX` is inclusive; `MIN:0` with `MIN > 0`
 means no upper bound, as in the C original.
@@ -318,7 +342,7 @@ assert_eq!(total, 12_005_168);
 ```
 
 ```sh
-for r in 0 1 2 3; do canonaut-enum -q 11 $r/4 > part$r.g6 & done; wait
+for r in 0 1 2 3; do canonaut enum -q 11 $r/4 > part$r.g6 & done; wait
 ```
 
 The output order can differ from the C original's.

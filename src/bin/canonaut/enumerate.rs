@@ -1,5 +1,5 @@
-//! Enumerates nonisomorphic graphs with a subset of nauty geng's
-//! command-line options; see --help.
+//! `canonaut enum`: enumerates nonisomorphic graphs with a subset of nauty
+//! geng's command-line options; see `canonaut enum --help`.
 use canonaut::enumerate::{EnumerateOptions, GraphEnumerator};
 use std::{
     io::{self, Write},
@@ -7,7 +7,8 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "Usage: canonaut-enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [res/mod] [file]
+pub const HELP: &str =
+    "Usage: canonaut enum [-cbtfghlqu] [-d#] [-D#] n [mine:maxe] [res/mod] [file]
 Generate one representative of each simple undirected graph isomorphism class.
 A port of nauty's geng; the options follow the C original.
   -c       connected graphs only
@@ -38,7 +39,7 @@ struct Args {
     header: bool,
     file: Option<String>,
 }
-fn number(value: &str) -> Result<usize, String> {
+pub fn number(value: &str) -> Result<usize, String> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("expected a nonnegative integer, got {value:?}"));
     }
@@ -152,8 +153,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     }
     Ok(Some(result))
 }
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(args) = parse(std::env::args().skip(1))? else {
+pub fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(args) = parse(args)? else {
         print!("{HELP}");
         return Ok(());
     };
@@ -193,10 +194,4 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
-}
-fn main() {
-    if let Err(error) = run() {
-        eprintln!(">E canonaut-enum: {error}");
-        std::process::exit(1);
-    }
 }

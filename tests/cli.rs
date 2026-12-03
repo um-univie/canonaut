@@ -1,0 +1,251 @@
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+/// Runs `canonaut enum ARGS`.
+fn run(args: &[&str]) -> Output {
+    canonaut(&[&["enum"], args].concat(), b"")
+}
+
+/// Runs `canonaut ARGS` with `input` on standard input.
+fn canonaut(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_canonaut"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn stdout(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+#[test]
+fn graph6_count_and_filters() {
+    let output = run(&["-q", "4"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        run(&["-q", "4", "2:0"]).stdout,
+        run(&["-q", "4", "2:6"]).stdout
+    );
+    assert_eq!(run(&["-q", "4", "0:0"]).stdout, b"C?\n");
+    assert_eq!(
+        output
+            .stdout
+            .split(|&b| b == b'\n')
+            .filter(|s| !s.is_empty())
+            .count(),
+        11
+    );
+    let output = run(&["-clq", "-d2", "-D2", "4", "4:4"]);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"Cr\n");
+    let output = run(&["-u", "5"]);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("34 graphs generated")
+    );
+    let output = run(&["-qu", "5"]);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+#[test]
+fn headers_help_and_errors() {
+    assert_eq!(run(&["-hq", "1"]).stdout, b">>graph6<<@\n");
+    assert!(run(&["--help"]).status.success());
+    for args in [
+        &["0"][..],
+        &["-s", "4"],
+        &["-D", "4"],
+        &["4", "5:3"],
+        &["-d4", "-D2", "4"],
+        &["--table-memory-mib=0", "8"],
+        &["5", "1/1"],
+        &["5", "0/0"],
+        &["5", "0/1", "-", "extra"],
+        &["-D999999999999999999999999999999", "4"],
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn restricted_class_flags() {
+    for (flags, count) in [("-ut", 410), ("-uf", 351), ("-ub", 303), ("-uctfb", 30)] {
+        let output = run(&[flags, "8"]);
+        assert!(output.status.success());
+        let summary = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            summary.contains(&format!("{count} graphs generated")),
+            "{flags}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn res_mod_parts_concatenate_to_the_whole_output() {
+    let lines = |output: Output| -> Vec<Vec<u8>> {
+        assert!(output.status.success(), "{output:?}");
+        output
+            .stdout
+            .split(|&b| b == b'\n')
+            .filter(|s| !s.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let mut whole = lines(run(&["-ql", "7"]));
+    let mut parts: Vec<_> = (0..3)
+        .flat_map(|res| lines(run(&["-ql", "7", &format!("{res}/3")])))
+        .collect();
+    whole.sort();
+    parts.sort();
+    assert_eq!(parts, whole);
+    assert_eq!(lines(run(&["-ql", "7", "0:21", "0/1"])).len(), 1044);
+    assert!(!run(&["-q", "7", "3/3"]).status.success());
+}
+
+#[test]
+fn top_level_help_version_and_errors() {
+    assert!(stdout(canonaut(&["--help"], b"")).contains("Commands:"));
+    assert!(stdout(canonaut(&["--version"], b"")).starts_with("canonaut "));
+    for command in ["canon", "aut", "iso", "classes", "enum", "gen"] {
+        assert!(stdout(canonaut(&[command, "--help"], b"")).starts_with("Usage: canonaut"));
+    }
+    for args in [
+        &[][..],
+        &["nope"],
+        &["aut", "-x"],
+        &["canon", "--nope"],
+        &["gen", "paley", "9"],
+    ] {
+        let output = canonaut(args, b"");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn canon_gives_equal_forms_for_isomorphic_graphs() {
+    // Three labelings of the path on four vertices, then a star.
+    let input = b"Cr\nCl\nC]\nCs\n";
+    for backend in [&[][..], &["-s"]] {
+        let forms = stdout(canonaut(&[&["canon"], backend].concat(), input));
+        let forms: Vec<&str> = forms.lines().collect();
+        assert_eq!(forms.len(), 4);
+        assert_eq!(forms[0], forms[1]);
+        assert_eq!(forms[0], forms[2]);
+        assert_ne!(forms[0], forms[3]);
+    }
+    let labeled = stdout(canonaut(&["canon", "-l"], b"Cr\n"));
+    let (form, labeling) = labeled.trim_end().split_once('\t').unwrap();
+    assert_eq!(form, stdout(canonaut(&["canon"], b"Cr\n")).trim_end());
+    let mut labeling: Vec<u32> = labeling.split(' ').map(|v| v.parse().unwrap()).collect();
+    labeling.sort();
+    assert_eq!(labeling, [0, 1, 2, 3]);
+    let error = canonaut(&["canon", "--colors=0,1"], b"Cr\n");
+    assert_eq!(error.status.code(), Some(2));
+}
+
+#[test]
+fn aut_reports_orders_orbits_and_generators() {
+    let cycle = stdout(canonaut(&["gen", "cycle", "6"], b""));
+    for backend in [&[][..], &["-s"]] {
+        let output = stdout(canonaut(
+            &[&["aut", "-go"], backend].concat(),
+            cycle.as_bytes(),
+        ));
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines[0], "order=12 orbits=1 generators=2");
+        assert!(lines[1..3].iter().all(|line| line.starts_with('(')));
+        assert_eq!(lines[3], "0 0 0 0 0 0");
+    }
+    let complete = stdout(canonaut(&["gen", "complete", "40"], b""));
+    assert_eq!(
+        stdout(canonaut(&["aut"], complete.as_bytes())),
+        "order=8.1591528325e47 orbits=1 generators=39\n"
+    );
+    let empty = stdout(canonaut(&["gen", "empty", "3"], b""));
+    assert_eq!(
+        stdout(canonaut(&["aut", "--colors=0,0,1"], empty.as_bytes())),
+        "order=2 orbits=2 generators=1\n"
+    );
+}
+
+#[test]
+fn gen_families() {
+    let order = |family: &[&str]| {
+        let graph = stdout(canonaut(&[&["gen"], family].concat(), b""));
+        stdout(canonaut(&["aut"], graph.as_bytes()))
+    };
+    assert!(order(&["paley", "13"]).starts_with("order=78 "));
+    assert!(order(&["hadamard", "4"]).starts_with("order=12 "));
+    assert!(order(&["cfi", "4", "twisted"]).starts_with("order=192 "));
+    assert!(order(&["star", "4"]).starts_with("order=6 "));
+    assert!(order(&["path", "5"]).starts_with("order=2 "));
+    assert_eq!(
+        stdout(canonaut(&["gen", "random", "30", "0.5", "7"], b"")),
+        stdout(canonaut(&["gen", "random", "30", "0.5", "7"], b""))
+    );
+    for args in [
+        &["cfi", "5"][..],
+        &["hadamard", "6"],
+        &["random", "5", "2", "1"],
+        &["cycle"],
+    ] {
+        assert_eq!(
+            canonaut(&[&["gen"], args].concat(), b"").status.code(),
+            Some(2),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn classes_and_iso_agree_with_enumeration() {
+    let graphs = stdout(run(&["-q", "5"]));
+    let canonical = stdout(canonaut(&["canon"], graphs.as_bytes()));
+    let input = format!("{graphs}{canonical}");
+    for backend in [&[][..], &["-s"]] {
+        let classes = stdout(canonaut(
+            &[&["classes", "-cq"], backend].concat(),
+            input.as_bytes(),
+        ));
+        assert_eq!(classes.lines().count(), 34);
+        assert!(classes.lines().all(|line| line.starts_with("2\t")));
+    }
+    let output = canonaut(&["classes"], graphs.as_bytes());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("34 graphs read, 34 classes")
+    );
+
+    let directory = std::env::temp_dir().join(format!("canonaut-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("first.g6");
+    std::fs::write(&file, b"Cr\nCr\n").unwrap();
+    let path = file.to_str().unwrap();
+    let output = canonaut(&["iso", path, "-"], b"Cl\nCs\n");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"yes\nno\n");
+    assert_eq!(
+        canonaut(&["iso", path, "-"], b"C]\nCl\n").status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        canonaut(&["iso", path, "-"], b"C]\n").status.code(),
+        Some(2)
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
