@@ -14,7 +14,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per isomorphism class, with counts), `enum` (graph enumeration) and `gen`
   (the families of the `generators` module). `canon`, `aut`, `iso` and
   `classes` take vertex colors and can use the sparse backend. The canonical
-  forms are byte-identical to nauty's `labelg` and `labelg -S`.
+  forms are byte-identical to nauty's `labelg` and `labelg -S`, except for
+  directed graphs on the sparse backend, which uses nauty's digraph invariant.
+- sparse6 and digraph6: `graph6::parse_sparse6` (into a `SparseGraph`, so
+  large sparse graphs never need an adjacency matrix), `parse_digraph6`,
+  `write_sparse6` and `write_digraph6`, which write the same bytes as nauty.
+  `graph6::RecordReader` and `parse_record` read any mix of the three
+  formats as `graph6::Record`s.
+- `SparseGraph::from_dense` and `DenseGraph::from_sparse`.
+- The command-line tool reads all three formats, writes each graph in the
+  format it was read in unless `--output=FORMAT` is given, and has a
+  `convert` command. Graphs with loops are canonized in digraph mode, as in
+  nauty.
 
 ### Changed
 

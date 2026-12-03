@@ -28,7 +28,7 @@
 //! | [`structs`] | Graphs and managers: [`structs::CanonautManager`], [`structs::SparseCanonautManager`], [`structs::DenseGraph`], [`structs::SparseGraph`], [`structs::ValidatedGraph`], [`structs::ValidatedSparseGraph`], [`structs::Statistics`] |
 //! | [`enumerate`] | Streaming enumeration of nonisomorphic simple undirected graphs (a port of nauty's `geng`) |
 //! | [`group`] | Permutation groups from generators: order, membership, element enumeration |
-//! | [`graph6`] | graph6 parser, streaming reader and writer (sparse6/digraph6 are rejected) |
+//! | [`graph6`] | graph6, sparse6 and digraph6 parsers, streaming readers and writers |
 //! | [`generators`] | Deterministic test graphs: cycles, paths, random, CFI, Hadamard, Paley |
 //! | [`utilities`] | Bit-matrix dimensions: [`utilities::words_needed`] |
 //! | [`structs::bitset`] | [`structs::BitSetOpsMSB0`]: MSB-0 bitset operations on `[usize]` |

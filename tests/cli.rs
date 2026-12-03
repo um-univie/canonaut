@@ -137,7 +137,7 @@ fn top_level_help_version_and_errors() {
 
 #[test]
 fn canon_gives_equal_forms_for_isomorphic_graphs() {
-    // Three labelings of the path on four vertices, then a star.
+    // Three labelings of the 4-cycle, then a star.
     let input = b"Cr\nCl\nC]\nCs\n";
     for backend in [&[][..], &["-s"]] {
         let forms = stdout(canonaut(&[&["canon"], backend].concat(), input));
@@ -248,4 +248,76 @@ fn classes_and_iso_agree_with_enumeration() {
         Some(2)
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn sparse6_and_digraph6_input_and_output() {
+    // The path 0-1-2-3 in each format, and the same path relabeled.
+    let graph6 = b"Ch\n";
+    let sparse6 = stdout(canonaut(&["convert", "--output=sparse6"], graph6));
+    assert_eq!(sparse6, ":Cdv\n");
+    let digraph6 = stdout(canonaut(&["convert", "--output=digraph6"], graph6));
+    assert_eq!(
+        stdout(canonaut(
+            &["convert", "--output=graph6"],
+            digraph6.as_bytes()
+        )),
+        "Ch\n"
+    );
+    assert_eq!(
+        stdout(canonaut(
+            &["convert", "--output=sparse6"],
+            sparse6.as_bytes()
+        )),
+        sparse6
+    );
+
+    // canon writes in the input's format unless told otherwise.
+    for backend in [&[][..], &["-s"]] {
+        let canon = |input: &[u8], extra: &[&str]| {
+            stdout(canonaut(&[&["canon"], backend, extra].concat(), input))
+        };
+        let from_sparse6 = canon(sparse6.as_bytes(), &[]);
+        assert!(from_sparse6.starts_with(':'));
+        assert_eq!(
+            canon(sparse6.as_bytes(), &["--output=graph6"]),
+            canon(graph6, &[])
+        );
+        assert!(canon(digraph6.as_bytes(), &[]).starts_with('&'));
+    }
+
+    // Mixed formats fall into the same classes and compare as isomorphic.
+    let mixed = format!("Ch\n{sparse6}CF\n");
+    let classes = stdout(canonaut(&["classes", "-cq"], mixed.as_bytes()));
+    assert_eq!(classes, "2\tCh\n1\tCF\n");
+    let directory = std::env::temp_dir().join(format!("canonaut-formats-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("path.s6");
+    std::fs::write(&file, &sparse6).unwrap();
+    // CY is the path 0-2-1-3.
+    let output = canonaut(&["iso", file.to_str().unwrap(), "-"], b"CY\n");
+    assert_eq!(output.stdout, b"yes\n");
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    // Directed graphs: arcs 0->1 and 1->0 are not the same digraph as 0->1.
+    let arcs = stdout(canonaut(&["aut"], b"&AO\n&AW\n"));
+    assert_eq!(
+        arcs,
+        "order=1 orbits=2 generators=0\norder=2 orbits=1 generators=1\n"
+    );
+
+    // What a format cannot hold is an error, not a silent change.
+    for (args, input) in [
+        (&["convert", "--output=graph6"][..], &b"&AO\n"[..]),
+        (&["convert", "--output=sparse6"], b"&AO\n"),
+        (&["convert", "--output=graph6"], b":@^\n"),
+        (&["convert"], b"Ch\n"),
+        (&["canon", "--output=nope"], b"Ch\n"),
+    ] {
+        assert_eq!(canonaut(args, input).status.code(), Some(2), "{args:?}");
+    }
+    assert_eq!(
+        stdout(canonaut(&["gen", "--output=sparse6", "path", "4"], b"")),
+        ":Cdv\n"
+    );
 }

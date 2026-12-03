@@ -23,7 +23,7 @@ canonaut is a safe Rust implementation of McKay's
 - the automorphism group: generators, orbits and the group size.
 
 It also enumerates nonisomorphic graphs (a port of nauty's `geng`), reads and
-writes graph6, and computes full permutation groups.
+writes graph6, sparse6 and digraph6, and computes full permutation groups.
 
 ## Installation
 
@@ -39,8 +39,9 @@ targets and `wasm32-unknown-unknown`, with the same canonical labelings as on
 
 ## Command-line tool
 
-`cargo install canonaut` installs `canonaut`. It reads and writes graph6, one
-graph per line, from files or standard input:
+`cargo install canonaut` installs `canonaut`. It reads graph6, sparse6 and
+digraph6, one graph per line, from files or standard input, and writes each
+graph in the format it was read in:
 
 ```sh
 canonaut canon graphs.g6            # canonical form of each graph
@@ -50,12 +51,17 @@ canonaut classes -c graphs.g6       # one graph per isomorphism class, with coun
 canonaut iso first.g6 second.g6     # yes/no for each pair of graphs
 canonaut enum -c 8                  # connected graphs on 8 vertices
 canonaut gen paley 13 | canonaut aut
+canonaut convert --output=sparse6 graphs.g6 > graphs.s6
 ```
 
 `canon`, `aut`, `iso` and `classes` take `-s` for the sparse backend and
-`--colors=0,0,1,...` for vertex colors. The canonical forms are the same as
+`--colors=0,0,1,...` for vertex colors; `canon`, `classes`, `convert` and `gen`
+take `--output=graph6|sparse6|digraph6`. The canonical forms are the same as
 nauty's `labelg` writes (`labelg -S` with `-s`), so they can be compared with
-files made by nauty. The sparse and dense forms differ from each other.
+files made by nauty. The one exception is directed graphs with `-s`: the
+sparse backend uses nauty's digraph invariant, which `labelg -S` does not.
+The sparse and dense forms differ from each other. Graphs with loops are
+handled in digraph mode, as nauty does.
 `iso` exits with status 1 if some pair is not isomorphic. `gen` writes the
 families of the `generators` module: empty, complete, path, cycle, star,
 random, CFI, Hadamard and Paley graphs. `canonaut COMMAND --help` lists all
@@ -349,12 +355,21 @@ The output order can differ from the C original's.
 [Performance and validation](docs/performance.md) has timings and the
 comparisons with the C original.
 
-## graph6 files
+## graph6, sparse6 and digraph6 files
 
 `graph6::Graph6Reader` reads `DenseGraph`s one at a time from any `BufRead`,
 so large enumeration outputs need not fit in memory. An invalid record gives an
 error with its line number, and reading continues with the next one.
 `graph6::write_graph6` writes a single record.
+
+The module also reads and writes nauty's two other formats. sparse6 stores an
+edge list, so `parse_sparse6` returns a `SparseGraph` and never builds an
+`n × n` matrix; loops are kept and parallel edges merged. digraph6 stores a
+full matrix of arcs, and `parse_digraph6` returns a directed `DenseGraph`.
+`write_sparse6` and `write_digraph6` give the same bytes as nauty's writers.
+`RecordReader` streams files that mix the three formats, choosing by each
+line's first byte, and yields `graph6::Record`s. `SparseGraph::from_dense` and
+`DenseGraph::from_sparse` convert between the two representations.
 
 ```rust
 use canonaut::graph6::Graph6Reader;
@@ -436,6 +451,7 @@ families that defeat refinement and so exercise the search itself:
 | `PermutationGroup` | `canonaut::group` | Exact order, membership and elements from generators |
 | `GraphEnumerator`, `EnumerateOptions` | `canonaut::enumerate` | Enumeration of nonisomorphic graphs |
 | `Graph6Reader` | `canonaut::graph6` | graph6 reader with line numbers in errors |
+| `RecordReader`, `Record` | `canonaut::graph6` | Reader for mixed graph6, sparse6 and digraph6 |
 | `add_one_edge`, `add_one_arc` | `canonaut::structs` | Add an edge or arc to a raw adjacency matrix |
 | `words_needed` | `canonaut::utilities` | Words per row: `⌈n / usize::BITS⌉` |
 

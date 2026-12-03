@@ -1,10 +1,11 @@
 //! The `canonaut` command-line tool: canonical forms, automorphism groups,
 //! isomorphism tests, isomorphism classes, graph enumeration and standard
-//! graph families, reading and writing graph6. See `canonaut --help`.
+//! graph families, reading and writing graph6, sparse6 and digraph6. See
+//! `canonaut --help`.
 mod enumerate;
 
 use canonaut::generators;
-use canonaut::graph6::{Graph6Reader, write_graph6};
+use canonaut::graph6::{Record, RecordReader, write_digraph6, write_graph6, write_sparse6};
 use canonaut::group::PermutationGroup;
 use canonaut::structs::{CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph};
 use canonaut::utilities::words_needed;
@@ -25,25 +26,30 @@ Commands:
   aut      write the automorphism group of each graph
   iso      test pairs of graphs for isomorphism
   classes  keep one graph from each isomorphism class
+  convert  rewrite graphs in another format
   enum     generate all graphs on n vertices up to isomorphism
   gen      write a graph from a standard family
 
-Graphs are read and written in graph6, one per line. Input files default to
-standard input, and '-' also means standard input. 'canonaut COMMAND --help'
-lists the options of a command.
+Graphs are read in graph6, sparse6 or digraph6, one per line, and written in
+the format they were read in unless --output=FORMAT says otherwise. Input
+files default to standard input, and '-' also means standard input.
+'canonaut COMMAND --help' lists the options of a command.
 ";
 
-const CANON_HELP: &str = "Usage: canonaut canon [-ls] [--colors=LIST] [file ...]
-Write the canonical form of each input graph as graph6, in input order.
-Two graphs are isomorphic exactly when their canonical forms are equal.
+const CANON_HELP: &str = "Usage: canonaut canon [-ls] [--colors=LIST] [--output=FORMAT] [file ...]
+Write the canonical form of each input graph, in input order. Two graphs are
+isomorphic exactly when their canonical forms are equal.
   -l, --labeling   follow each graph with a tab and the canonical labeling:
                    the input vertex placed at each position of the canonical form
   -s, --sparse     use the sparse backend, which is faster on large sparse
                    graphs; its canonical forms differ from the default ones,
-                   so compare only forms made with the same backend
+                   so compare only forms made with the same backend. They
+                   equal nauty's labelg -S except for directed graphs, where
+                   canonaut uses nauty's digraph invariant
   --colors=LIST    vertex colors, one per vertex, separated by commas (as in
                    0,0,1,1); the labeling only swaps vertices of equal color
                    and orders the colors by value
+  --output=FORMAT  graph6, sparse6 or digraph6 (default: the input's format)
 ";
 
 const AUT_HELP: &str = "Usage: canonaut aut [-gos] [--colors=LIST] [file ...]
@@ -65,7 +71,8 @@ Exit status: 0 if all pairs are isomorphic, 1 if some are not, 2 on error.
   --colors=LIST    vertex colors; isomorphisms must preserve them
 ";
 
-const CLASSES_HELP: &str = "Usage: canonaut classes [-ckqs] [--colors=LIST] [file ...]
+const CLASSES_HELP: &str =
+    "Usage: canonaut classes [-ckqs] [--colors=LIST] [--output=FORMAT] [file ...]
 Write the first graph of each isomorphism class in the input, in order of
 first appearance, and a summary on standard error.
   -c, --count      prefix each graph with the number of input graphs in its
@@ -74,10 +81,18 @@ first appearance, and a summary on standard error.
   -q, --quiet      suppress the summary
   -s, --sparse     use the sparse backend
   --colors=LIST    vertex colors; isomorphisms must preserve them
+  --output=FORMAT  graph6, sparse6 or digraph6 (default: the input's format)
 ";
 
-const GEN_HELP: &str = "Usage: canonaut gen FAMILY ARGS
-Write one graph from a standard family as graph6.
+const CONVERT_HELP: &str = "Usage: canonaut convert --output=FORMAT [file ...]
+Write each input graph in FORMAT: graph6, sparse6 or digraph6. The graph and
+its vertex numbering are unchanged. graph6 cannot hold directed graphs or
+loops, and sparse6 cannot hold directed graphs.
+";
+
+const GEN_HELP: &str = "Usage: canonaut gen [--output=FORMAT] FAMILY ARGS
+Write one graph from a standard family, as graph6 unless --output gives
+sparse6 or digraph6.
   empty N            N vertices and no edges
   complete N         complete graph
   path N             path 0 - 1 - ... - N-1
@@ -103,6 +118,7 @@ fn main() -> ExitCode {
         "aut" => aut(args),
         "iso" => iso(args),
         "classes" => classes(args),
+        "convert" => convert(args),
         "enum" => enumerate::run(args).map(|()| ExitCode::SUCCESS),
         "gen" => generate(args),
         "--help" | "-h" | "help" => {
@@ -137,21 +153,51 @@ struct Options {
     flags: Vec<char>,
     sparse: bool,
     colors: Option<Vec<u32>>,
+    output: Option<Format>,
     files: Vec<String>,
 }
 
-/// Parses `-abc`, `--long` and `--colors=LIST`. `long` maps long names to
-/// their short flags; `allowed` lists the short flags the command accepts.
-/// Returns `None` for `--help`.
+/// The three nauty text formats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Format {
+    Graph6,
+    Sparse6,
+    Digraph6,
+}
+
+impl Format {
+    fn parse(name: &str) -> Result<Self, Error> {
+        match name {
+            "graph6" => Ok(Self::Graph6),
+            "sparse6" => Ok(Self::Sparse6),
+            "digraph6" => Ok(Self::Digraph6),
+            _ => Err(format!("unknown format {name:?} (graph6, sparse6 or digraph6)").into()),
+        }
+    }
+
+    fn of(record: &Record) -> Self {
+        match record {
+            Record::Sparse6(_) => Self::Sparse6,
+            Record::Digraph6(_) => Self::Digraph6,
+            _ => Self::Graph6,
+        }
+    }
+}
+
+/// Parses `-abc`, `--long`, `--colors=LIST` and, where `output` allows it,
+/// `--output=FORMAT`. `long` maps long names to their short flags; `allowed`
+/// lists the short flags the command accepts. Returns `None` for `--help`.
 fn parse_options(
     args: impl Iterator<Item = String>,
     allowed: &str,
     long: &[(&str, char)],
+    output: bool,
 ) -> Result<Option<Options>, Error> {
     let mut options = Options {
         flags: Vec::new(),
         sparse: false,
         colors: None,
+        output: None,
         files: Vec::new(),
     };
     let mut literal = false;
@@ -164,6 +210,8 @@ fn parse_options(
             return Ok(None);
         } else if let Some(list) = arg.strip_prefix("--colors=") {
             options.colors = Some(parse_colors(list)?);
+        } else if let Some(name) = arg.strip_prefix("--output=").filter(|_| output) {
+            options.output = Some(Format::parse(name)?);
         } else if let Some(name) = arg.strip_prefix("--") {
             let flag = long
                 .iter()
@@ -217,19 +265,91 @@ fn source_name(file: &str) -> &str {
     if file == "-" { "standard input" } else { file }
 }
 
-/// Calls `visit` on every graph of every file, standard input if none.
-fn for_each_graph(
+/// Calls `visit` on every record of every file, standard input if none.
+fn for_each_record(
     files: &[String],
-    mut visit: impl FnMut(DenseGraph) -> Result<(), Error>,
+    mut visit: impl FnMut(Record) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let stdin = ["-".to_owned()];
     let files = if files.is_empty() { &stdin[..] } else { files };
     for file in files {
-        for graph in Graph6Reader::new(open(file)?) {
-            visit(graph.map_err(|error| format!("{}: {error}", source_name(file)))?)?;
+        for record in RecordReader::new(open(file)?) {
+            visit(record.map_err(|error| format!("{}: {error}", source_name(file)))?)?;
         }
     }
     Ok(())
+}
+
+/// A graph to write: a dense matrix, or adjacency lists with their
+/// directedness.
+#[derive(Clone, Copy)]
+enum Form<'a> {
+    Dense(&'a DenseGraph),
+    Sparse(&'a SparseGraph, bool),
+}
+
+impl<'a> Form<'a> {
+    fn of(record: &'a Record) -> Result<Self, Error> {
+        match record {
+            Record::Graph6(graph) | Record::Digraph6(graph) => Ok(Self::Dense(graph)),
+            Record::Sparse6(graph) => Ok(Self::Sparse(graph, false)),
+            _ => Err("unsupported record".into()),
+        }
+    }
+
+    fn directed(self) -> bool {
+        match self {
+            Self::Dense(graph) => graph.is_directed(),
+            Self::Sparse(_, directed) => directed,
+        }
+    }
+
+    /// Writes the graph in `format`, including a newline.
+    fn write(self, format: Format, output: &mut impl Write) -> Result<(), Error> {
+        if self.directed() && format != Format::Digraph6 {
+            // A digraph whose arcs all go both ways is an undirected graph.
+            let dense = match self {
+                Self::Dense(graph) => graph.clone(),
+                Self::Sparse(graph, _) => DenseGraph::from_sparse(graph, true),
+            };
+            let n = dense.number_of_vertices();
+            if (0..n).any(|u| (0..u).any(|v| dense.has_edge(u, v) != dense.has_edge(v, u))) {
+                return Err(format!(
+                    "a directed graph cannot be written as {}; use --output=digraph6",
+                    if format == Format::Graph6 {
+                        "graph6"
+                    } else {
+                        "sparse6"
+                    }
+                )
+                .into());
+            }
+            let mut undirected = DenseGraph::new(n);
+            undirected.adjacency = dense.adjacency;
+            return Form::Dense(&undirected).write(format, output);
+        }
+        let result = match (self, format) {
+            (Self::Dense(graph), Format::Graph6) => write_graph6(graph, output),
+            (Self::Dense(graph), Format::Digraph6) => write_digraph6(graph, output),
+            (Self::Dense(graph), Format::Sparse6) => {
+                write_sparse6(&SparseGraph::from_dense(graph), output)
+            }
+            (Self::Sparse(graph, _), Format::Sparse6) => write_sparse6(graph, output),
+            (Self::Sparse(graph, directed), Format::Digraph6) => {
+                write_digraph6(&DenseGraph::from_sparse(graph, directed), output)
+            }
+            (Self::Sparse(graph, _), Format::Graph6) => {
+                write_graph6(&DenseGraph::from_sparse(graph, false), output)
+            }
+        };
+        result.map_err(|error| {
+            if format == Format::Graph6 && error.kind() == io::ErrorKind::InvalidInput {
+                "a graph with loops cannot be written as graph6; use --output=sparse6".into()
+            } else {
+                error.into()
+            }
+        })
+    }
 }
 
 /// Fills `sparse` with the graph in `dense`, reusing its buffers. Rows are
@@ -263,24 +383,6 @@ fn fill_sparse(dense: &DenseGraph, sparse: &mut SparseGraph) {
     sparse.number_of_directed_edges = sparse.adjacency_list.len();
 }
 
-/// Overwrites `dense` with the undirected graph in `sparse`.
-fn fill_dense(sparse: &SparseGraph, dense: &mut DenseGraph) {
-    let n = sparse.number_of_vertices as usize;
-    let words = words_needed(n);
-    let bits = usize::BITS as usize;
-    let top = 1usize << (bits - 1);
-    dense.number_of_vertices = n as u32;
-    dense.words_per_vertex = words as u32;
-    dense.adjacency.clear();
-    dense.adjacency.resize(n * words, 0);
-    for u in 0..n {
-        for &v in sparse.neighbors(u) {
-            let v = v as usize;
-            dense.adjacency[u * words + v / bits] |= top >> (v % bits);
-        }
-    }
-}
-
 /// Group data for `aut`.
 struct Automorphisms {
     order: String,
@@ -295,26 +397,67 @@ struct Backend {
     colors: Option<Vec<u32>>,
     dense: CanonautManager,
     sparse_manager: SparseCanonautManager,
-    /// Reused buffers: the sparse copy of the input and the canonical form.
+    sparse_directed: SparseCanonautManager,
+    /// Reused buffers: the sparse copy of a graph6 or digraph6 record, the
+    /// dense copy of a sparse6 record, and the canonical forms.
     sparse_input: SparseGraph,
+    dense_input: DenseGraph,
     form: DenseGraph,
+    form_directed: DenseGraph,
+    labeling: Vec<u32>,
+}
+
+/// The adjacency lists of a record and whether it is directed.
+fn sparse_of<'a>(
+    record: &'a Record,
+    buffer: &'a mut SparseGraph,
+) -> Result<(&'a SparseGraph, bool), Error> {
+    match record {
+        Record::Graph6(graph) | Record::Digraph6(graph) => {
+            fill_sparse(graph, buffer);
+            Ok((buffer, graph.is_directed()))
+        }
+        Record::Sparse6(graph) => Ok((graph, false)),
+        _ => Err("unsupported record".into()),
+    }
+}
+
+/// The adjacency matrix of a record, built in `buffer` for sparse6.
+fn dense_of<'a>(
+    record: &'a mut Record,
+    buffer: &'a mut DenseGraph,
+) -> Result<&'a mut DenseGraph, Error> {
+    match record {
+        Record::Graph6(graph) | Record::Digraph6(graph) => Ok(graph),
+        Record::Sparse6(graph) => {
+            *buffer = DenseGraph::from_sparse(graph, false);
+            Ok(buffer)
+        }
+        _ => Err("unsupported record".into()),
+    }
 }
 
 impl Backend {
     fn new(options: &Options, canonical: bool) -> Self {
         let mut dense = CanonautManager::new(0);
         let mut sparse_manager = SparseCanonautManager::new(0);
+        let mut sparse_directed = SparseCanonautManager::new(0).with_digraph();
         if canonical {
             dense = dense.with_canonization();
             sparse_manager = sparse_manager.with_canonization();
+            sparse_directed = sparse_directed.with_canonization();
         }
         Self {
             sparse: options.sparse,
             colors: options.colors.clone(),
             dense,
             sparse_manager,
+            sparse_directed,
             sparse_input: SparseGraph::default(),
+            dense_input: DenseGraph::new(0),
             form: DenseGraph::new(0),
+            form_directed: DenseGraph::new_directed(0),
+            labeling: Vec::new(),
         }
     }
 
@@ -330,59 +473,85 @@ impl Backend {
     }
 
     /// The canonical form and the canonical labeling.
-    fn canonical(&mut self, graph: &DenseGraph) -> Result<(&DenseGraph, &[u32]), Error> {
-        let n = graph.number_of_vertices();
+    fn canonical(&mut self, record: &mut Record) -> Result<(Form<'_>, &[u32]), Error> {
+        let n = record.number_of_vertices();
         let colors = Self::colors_for(&self.colors, n)?;
         if self.sparse {
-            fill_sparse(graph, &mut self.sparse_input);
+            let (graph, directed) = sparse_of(record, &mut self.sparse_input)?;
+            let manager = if directed {
+                &mut self.sparse_directed
+            } else {
+                &mut self.sparse_manager
+            };
             match colors {
-                Some(colors) => self
-                    .sparse_manager
-                    .canonize_graph_with_colors(&self.sparse_input, colors),
-                None => self.sparse_manager.canonize_graph(&self.sparse_input),
+                Some(colors) => manager.canonize_graph_with_colors(graph, colors),
+                None => manager.canonize_graph(graph),
             }
-            fill_dense(self.sparse_manager.canonical_graph(), &mut self.form);
-            Ok((&self.form, &self.sparse_manager.labeling()[..n]))
+            self.labeling.clear();
+            self.labeling.extend_from_slice(&manager.labeling()[..n]);
+            Ok((
+                Form::Sparse(manager.canonical_graph(), directed),
+                &self.labeling,
+            ))
         } else {
+            let graph = dense_of(record, &mut self.dense_input)?;
             match colors {
                 Some(colors) => self.dense.canonize_graph_with_colors(graph, colors),
                 None => self.dense.canonize_graph(graph),
             }
+            let form = if graph.is_directed() {
+                &mut self.form_directed
+            } else {
+                &mut self.form
+            };
             let words = words_needed(n);
-            self.form.number_of_vertices = n as u32;
-            self.form.words_per_vertex = words as u32;
-            self.form.adjacency.clear();
-            self.form
-                .adjacency
+            form.number_of_vertices = n as u32;
+            form.words_per_vertex = words as u32;
+            form.adjacency.clear();
+            form.adjacency
                 .extend_from_slice(&self.dense.canonical_graph[..n * words]);
-            Ok((&self.form, &self.dense.labeling()[..n]))
+            Ok((Form::Dense(form), &self.dense.labeling()[..n]))
         }
     }
 
-    /// Canonical form as graph6 bytes, without the newline.
-    fn key(&mut self, graph: &DenseGraph) -> Result<Vec<u8>, Error> {
-        let (form, _) = self.canonical(graph)?;
+    /// A byte string that is equal for two records exactly when they are
+    /// isomorphic: the canonical form in graph6 where it fits, otherwise in
+    /// sparse6 (undirected, loops or the sparse backend) or digraph6.
+    fn key(&mut self, record: &mut Record) -> Result<Vec<u8>, Error> {
+        let (form, _) = self.canonical(record)?;
         let mut key = Vec::new();
-        write_graph6(form, &mut key)?;
+        let format = match form {
+            _ if form.directed() => Format::Digraph6,
+            Form::Dense(_) => Format::Graph6,
+            Form::Sparse(..) => Format::Sparse6,
+        };
+        if form.write(format, &mut key).is_err() {
+            // An undirected graph with loops.
+            key.clear();
+            form.write(Format::Sparse6, &mut key)?;
+        }
         key.pop();
         Ok(key)
     }
 
-    fn automorphisms(&mut self, graph: &mut DenseGraph) -> Result<Automorphisms, Error> {
-        let n = graph.number_of_vertices();
+    fn automorphisms(&mut self, record: &mut Record) -> Result<Automorphisms, Error> {
+        let n = record.number_of_vertices();
         let colors = Self::colors_for(&self.colors, n)?.map(<[u32]>::to_vec);
         let (group, statistics, orbits) = if self.sparse {
-            fill_sparse(graph, &mut self.sparse_input);
+            let (graph, directed) = sparse_of(record, &mut self.sparse_input)?;
+            let manager = if directed {
+                &mut self.sparse_directed
+            } else {
+                &mut self.sparse_manager
+            };
             let mut generators = Vec::new();
-            self.sparse_manager.canonize_graph_with_generators(
-                &self.sparse_input,
-                colors.as_deref(),
-                |generator| generators.push(generator[..n].to_vec()),
-            );
+            manager.canonize_graph_with_generators(graph, colors.as_deref(), |generator| {
+                generators.push(generator[..n].to_vec())
+            });
             let group = PermutationGroup::from_generators(n, &generators);
-            let manager = &self.sparse_manager;
             (group, *manager.statistics(), manager.orbits()[..n].to_vec())
         } else {
+            let graph = dense_of(record, &mut self.dense_input)?;
             if let Some(colors) = colors {
                 graph.set_colors(colors);
             }
@@ -449,7 +618,7 @@ fn write_cycles(output: &mut impl Write, permutation: &[u32]) -> io::Result<()> 
 }
 
 fn canon(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "l", &[("labeling", 'l')])? else {
+    let Some(options) = parse_options(args, "l", &[("labeling", 'l')], true)? else {
         print!("{CANON_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
@@ -457,18 +626,19 @@ fn canon(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     let mut backend = Backend::new(&options, true);
     let mut output = stdout();
     let mut line = Vec::new();
-    for_each_graph(&options.files, |graph| {
-        let (form, lab) = backend.canonical(&graph)?;
+    for_each_record(&options.files, |mut record| {
+        let format = options.output.unwrap_or(Format::of(&record));
+        let (form, lab) = backend.canonical(&mut record)?;
         if labeling {
             line.clear();
-            write_graph6(form, &mut line)?;
+            form.write(format, &mut line)?;
             line.pop();
             output.write_all(&line)?;
             output.write_all(b"\t")?;
             write_list(&mut output, lab)?;
             output.write_all(b"\n")?;
         } else {
-            write_graph6(form, &mut output)?;
+            form.write(format, &mut output)?;
         }
         Ok(())
     })?;
@@ -477,14 +647,15 @@ fn canon(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
 }
 
 fn aut(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "go", &[("generators", 'g'), ("orbits", 'o')])? else {
+    let Some(options) = parse_options(args, "go", &[("generators", 'g'), ("orbits", 'o')], false)?
+    else {
         print!("{AUT_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
     let mut backend = Backend::new(&options, false);
     let mut output = stdout();
-    for_each_graph(&options.files, |mut graph| {
-        let group = backend.automorphisms(&mut graph)?;
+    for_each_record(&options.files, |mut record| {
+        let group = backend.automorphisms(&mut record)?;
         writeln!(
             output,
             "order={} orbits={} generators={}",
@@ -508,7 +679,7 @@ fn aut(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
 }
 
 fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "", &[])? else {
+    let Some(options) = parse_options(args, "", &[], false)? else {
         print!("{ISO_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
@@ -519,12 +690,12 @@ fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
         return Err("only one of the files can be standard input".into());
     }
     let mut backend = Backend::new(&options, true);
-    let mut firsts = Graph6Reader::new(open(first)?);
-    let mut seconds = Graph6Reader::new(open(second)?);
+    let mut firsts = RecordReader::new(open(first)?);
+    let mut seconds = RecordReader::new(open(second)?);
     let mut output = stdout();
     let mut all = true;
     loop {
-        let (a, b) = match (firsts.next(), seconds.next()) {
+        let (mut a, mut b) = match (firsts.next(), seconds.next()) {
             (None, None) => break,
             (Some(a), Some(b)) => (
                 a.map_err(|error| format!("{}: {error}", source_name(first)))?,
@@ -538,7 +709,7 @@ fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
             }
         };
         let same = a.number_of_vertices() == b.number_of_vertices()
-            && backend.key(&a)? == backend.key(&b)?;
+            && backend.key(&mut a)? == backend.key(&mut b)?;
         all &= same;
         writeln!(output, "{}", if same { "yes" } else { "no" })?;
     }
@@ -555,6 +726,7 @@ fn classes(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
         args,
         "ckq",
         &[("count", 'c'), ("canonical", 'k'), ("quiet", 'q')],
+        true,
     )?
     else {
         print!("{CLASSES_HELP}");
@@ -562,25 +734,28 @@ fn classes(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     };
     let started = Instant::now();
     let mut backend = Backend::new(&options, true);
-    // Canonical graph6 -> index into `found`, which holds the graph to write
+    // Canonical key -> index into `found`, which holds the graph to write
     // and the class size, in order of first appearance.
     let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut found: Vec<(Vec<u8>, usize)> = Vec::new();
     let mut read = 0usize;
-    for_each_graph(&options.files, |graph| {
+    for_each_record(&options.files, |mut record| {
         read += 1;
-        let key = backend.key(&graph)?;
+        let format = options.output.unwrap_or(Format::of(&record));
+        let key = backend.key(&mut record)?;
         match index.get(&key) {
             Some(&class) => found[class].1 += 1,
             None => {
-                let shown = if options.has('k') {
-                    key.clone()
+                let mut shown = Vec::new();
+                if options.has('k') {
+                    backend
+                        .canonical(&mut record)?
+                        .0
+                        .write(format, &mut shown)?;
                 } else {
-                    let mut bytes = Vec::new();
-                    write_graph6(&graph, &mut bytes)?;
-                    bytes.pop();
-                    bytes
-                };
+                    Form::of(&record)?.write(format, &mut shown)?;
+                }
+                shown.pop();
                 index.insert(key, found.len());
                 found.push((shown, 1));
             }
@@ -606,12 +781,35 @@ fn classes(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn convert(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
+    let Some(options) = parse_options(args, "", &[], true)? else {
+        print!("{CONVERT_HELP}");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let format = options
+        .output
+        .ok_or("missing --output=FORMAT (see canonaut convert --help)")?;
+    let mut output = stdout();
+    for_each_record(&options.files, |record| {
+        Form::of(&record)?.write(format, &mut output)
+    })?;
+    output.flush()?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn is_prime(value: usize) -> bool {
     value >= 2 && (2..).take_while(|d| d * d <= value).all(|d| value % d != 0)
 }
 
-fn generate(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let args: Vec<String> = args.collect();
+fn generate(arguments: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
+    let mut format = Format::Graph6;
+    let mut args: Vec<String> = Vec::new();
+    for arg in arguments {
+        match arg.strip_prefix("--output=") {
+            Some(name) => format = Format::parse(name)?,
+            None => args.push(arg),
+        }
+    }
     let Some(family) = args.first().map(String::as_str) else {
         return Err("missing family (see canonaut gen --help)".into());
     };
@@ -688,7 +886,7 @@ fn generate(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     let mut graph = DenseGraph::new(vertices);
     graph.adjacency = adjacency;
     let mut output = stdout();
-    write_graph6(&graph, &mut output)?;
+    Form::Dense(&graph).write(format, &mut output)?;
     output.flush()?;
     Ok(ExitCode::SUCCESS)
 }
