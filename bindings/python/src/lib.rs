@@ -207,13 +207,25 @@ fn canonize(
     generators: bool,
     colors: Option<Vec<u32>>,
 ) -> PyResult<CanonResult> {
+    canonize_one(n, &edges, directed, generators, colors)
+}
+
+/// The body of `canonize`; needs no GIL, so `canonize_many` can run it on
+/// worker threads.
+fn canonize_one(
+    n: usize,
+    edges: &[(usize, usize)],
+    directed: bool,
+    generators: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<CanonResult> {
     if let Some(colors) = colors.as_ref().filter(|colors| colors.len() != n) {
         return Err(PyValueError::new_err(format!(
             "colors has length {} but n={n}",
             colors.len()
         )));
     }
-    let adj = build_adjacency(n, &edges, directed)?;
+    let adj = build_adjacency(n, edges, directed)?;
 
     let mut mgr = CanonautManager::new(n).with_canonization();
     // Loops require the full automorphism check even on symmetric adjacency.
@@ -400,6 +412,58 @@ fn automorphism_group_order_edge_colored(
     Ok(EdgeColoredCanonizer::new()
         .automorphism_group(&graph)
         .order())
+}
+
+/// Canonize many graphs on several threads, without holding the GIL.
+///
+/// Parameters
+/// ----------
+/// graphs : list[tuple[int, list[tuple[int, int]]]]
+///     ``(n, edges)`` for each graph.
+/// directed, generators : bool, optional
+///     As for `canonize`, applied to every graph.
+/// threads : int, optional
+///     Worker threads; ``None`` or ``0`` uses one per core.
+///
+/// Returns
+/// -------
+/// list[CanonResult]
+///     In the order of `graphs`, the same as calling `canonize` on each.
+#[pyfunction]
+#[pyo3(signature = (graphs, *, directed=false, generators=false, threads=None))]
+fn canonize_many(
+    py: Python<'_>,
+    graphs: Vec<(usize, Vec<(usize, usize)>)>,
+    directed: bool,
+    generators: bool,
+    threads: Option<usize>,
+) -> PyResult<Vec<CanonResult>> {
+    let threads = match threads {
+        None | Some(0) => std::thread::available_parallelism().map_or(1, usize::from),
+        Some(threads) => threads,
+    }
+    .min(graphs.len().max(1));
+    py.allow_threads(|| {
+        let chunk = graphs.len().div_ceil(threads).max(1);
+        let results: Vec<Vec<PyResult<CanonResult>>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = graphs
+                .chunks(chunk)
+                .map(|graphs| {
+                    scope.spawn(move || {
+                        graphs
+                            .iter()
+                            .map(|(n, edges)| canonize_one(*n, edges, directed, generators, None))
+                            .collect()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("worker thread panicked"))
+                .collect()
+        });
+        results.into_iter().flatten().collect()
+    })
 }
 
 /// Test whether two graphs are isomorphic.
@@ -782,6 +846,7 @@ fn count_graphs(
 fn _canonaut(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CanonResult>()?;
     m.add_function(wrap_pyfunction!(canonize, m)?)?;
+    m.add_function(wrap_pyfunction!(canonize_many, m)?)?;
     m.add_function(wrap_pyfunction!(are_isomorphic, m)?)?;
     m.add_class::<GraphIter>()?;
     m.add_function(wrap_pyfunction!(enumerate_graphs, m)?)?;

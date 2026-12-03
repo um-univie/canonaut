@@ -15,8 +15,17 @@ fn canonaut(args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    child.wait_with_output().unwrap()
+    // Write from another thread: a child that fills its stdout pipe before
+    // reading all of its input would otherwise wait on us forever.
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        // The child may exit early (on an error) without reading everything.
+        let _ = stdin.write_all(&input);
+    });
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    output
 }
 
 fn stdout(output: Output) -> String {
@@ -319,5 +328,36 @@ fn sparse6_and_digraph6_input_and_output() {
     assert_eq!(
         stdout(canonaut(&["gen", "--output=sparse6", "path", "4"], b"")),
         ":Cdv\n"
+    );
+}
+
+#[test]
+fn jobs_do_not_change_the_output() {
+    // 12,346 graphs: several batches for two and three workers.
+    let graphs = stdout(run(&["-q", "8"]));
+    for command in [
+        &["canon"][..],
+        &["canon", "-s", "-l"],
+        &["aut", "-go"],
+        &["classes", "-cq"],
+    ] {
+        let single = stdout(canonaut(command, graphs.as_bytes()));
+        for jobs in ["-j2", "-j3", "--jobs=0"] {
+            let parallel = stdout(canonaut(&[command, &[jobs]].concat(), graphs.as_bytes()));
+            assert!(parallel == single, "{command:?} {jobs}");
+        }
+    }
+    // An invalid record stops the output at the same place.
+    let mut input = graphs.clone();
+    input.insert_str(graphs.len() / 2, "C~~\n");
+    let single = canonaut(&["canon"], input.as_bytes());
+    let parallel = canonaut(&["canon", "-j3"], input.as_bytes());
+    assert_eq!(single.status.code(), Some(2));
+    assert_eq!(parallel.status.code(), Some(2));
+    assert_eq!(single.stdout, parallel.stdout);
+    assert_eq!(single.stderr, parallel.stderr);
+    assert_eq!(
+        canonaut(&["gen", "-j2", "path", "3"], b"").status.code(),
+        Some(2)
     );
 }

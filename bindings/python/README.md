@@ -75,6 +75,20 @@ canonaut.automorphism_group_order(nx.petersen_graph())  # 120
 `enumerate_graphs` runs ahead on a background thread without holding the
 GIL; breaking out of the loop stops it. The package ships type stubs (`py.typed`).
 
+### Many graphs at once
+
+```python
+results = canonaut.canonize_many(graphs, threads=8)   # list[CanonResult]
+unique = {r.canonical_bytes() for r in results}
+```
+
+`canonize_many` translates the graphs on the calling thread, then canonizes
+them in Rust on several threads without holding the GIL. The results are the
+same as calling `canonize` on each graph. `nodes=` takes one node list (or
+`None`) per graph. Vertex colors, edge colors and multigraphs need
+`canonize`. On small graphs the Python-side translation takes most of the
+time, so the gain grows with the size of the graphs.
+
 ### Isolated vertices
 
 `nodes=` includes vertices with no edges at all:
@@ -147,3 +161,7 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 | `num_orbits`, `num_generators` | `int` | |
 | `generators` | `list[dict]` | Automorphism generators as `{node: image_node}` maps (only when `generators=True`) |
 | `.canonical_bytes()` | `bytes` | Hashable canonical key |
+| `canonical_edge_colors` | `list` or `None` | Color of each canonical edge, for edge-colored graphs and multigraphs |
+
+The list attributes are converted on first access and then cached, so a
+result used only for `canonical_bytes()` costs little.

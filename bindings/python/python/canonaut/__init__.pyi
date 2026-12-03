@@ -12,6 +12,7 @@ EdgeColors = Union[Mapping[tuple[Node, Node], Any], Sequence[Any]]
 
 __all__ = [
     "canonize",
+    "canonize_many",
     "are_isomorphic",
     "automorphism_group_order",
     "enumerate_graphs",
@@ -43,6 +44,14 @@ def canonize(
     directed: bool = ...,
     generators: bool = ...,
 ) -> CanonResult: ...
+def canonize_many(
+    graphs: Iterable[Edges],
+    *,
+    nodes: Optional[Sequence[Optional[Iterable[Node]]]] = ...,
+    directed: bool = ...,
+    generators: bool = ...,
+    threads: Optional[int] = ...,
+) -> list[CanonResult]: ...
 def are_isomorphic(
     edges1: Edges,
     edges2: Edges,

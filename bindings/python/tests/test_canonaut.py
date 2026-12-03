@@ -304,3 +304,34 @@ class TestEdgeColors(unittest.TestCase):
         self.assertEqual(sorted(map(sorted, r.orbits)), [[0], [1, 2], [3]])
         self.assertEqual(len(r.generators), 1)
         self.assertEqual(r.group_size1, 2.0)
+
+
+class TestCanonizeMany(unittest.TestCase):
+    def test_matches_canonize_one_by_one(self):
+        graphs = list(canonaut.enumerate_graphs(6))
+        for threads in [1, 3, None]:
+            many = canonaut.canonize_many(graphs, threads=threads, generators=True)
+            self.assertEqual(len(many), len(graphs))
+            for graph, result in zip(graphs, many):
+                one = canonaut.canonize(graph, generators=True)
+                self.assertEqual(result.canonical_bytes(), one.canonical_bytes())
+                self.assertEqual(result.labeling, one.labeling)
+                self.assertEqual(result.generators, one.generators)
+
+    def test_node_lists_labels_and_errors(self):
+        a, b = canonaut.canonize_many(
+            [[("x", "y")], ((0, 1), (1, 2))], nodes=[["x", "y", "z"], None], threads=2
+        )
+        self.assertEqual(len(a.labeling), 3)
+        self.assertEqual(len(b.labeling), 3)
+        self.assertNotEqual(a.canonical_bytes(), b.canonical_bytes())
+        self.assertEqual(canonaut.canonize_many([]), [])
+        with self.assertRaises(ValueError):
+            canonaut.raw.canonize_many([(2, [(0, 5)])])
+        with self.assertRaisesRegex(ValueError, "nodes has length"):
+            canonaut.canonize_many([[(0, 1)]], nodes=[None, None])
+        nx = _import_networkx_or_skip(self)
+        with self.assertRaisesRegex(ValueError, "multigraphs"):
+            canonaut.canonize_many([nx.MultiGraph([(0, 1), (0, 1)])])
+        with self.assertRaisesRegex(ValueError, "all graphs directed"):
+            canonaut.canonize_many([nx.DiGraph([(0, 1)]), nx.Graph([(0, 1)])])

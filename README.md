@@ -54,8 +54,9 @@ canonaut gen paley 13 | canonaut aut
 canonaut convert --output=sparse6 graphs.g6 > graphs.s6
 ```
 
-`canon`, `aut`, `iso` and `classes` take `-s` for the sparse backend and
-`--colors=0,0,1,...` for vertex colors; `canon`, `classes`, `convert` and `gen`
+`canon`, `aut`, `iso` and `classes` take `-s` for the sparse backend,
+`--colors=0,0,1,...` for vertex colors and `-jN` for N worker threads (`-j0`
+for one per core; the output is the same for every N); `canon`, `classes`, `convert` and `gen`
 take `--output=graph6|sparse6|digraph6`. The canonical forms are the same as
 nauty's `labelg` writes (`labelg -S` with `-s`), so they can be compared with
 files made by nauty. The one exception is directed graphs with `-s`: the

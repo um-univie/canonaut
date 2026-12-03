@@ -29,6 +29,13 @@ def canonize(
     generators: bool = ...,
     colors: Optional[list[int]] = ...,
 ) -> CanonResult: ...
+def canonize_many(
+    graphs: list[tuple[int, list[Edge]]],
+    *,
+    directed: bool = ...,
+    generators: bool = ...,
+    threads: Optional[int] = ...,
+) -> list[CanonResult]: ...
 def canonize_edge_colored(
     n: int,
     edges: list[ColoredEdge],

@@ -13,11 +13,14 @@ operating on 0..n-1 integer vertex indices only. Use these if you already
 have integer-labeled graphs and want to skip the node-translation overhead.
 """
 
+import gc
+
 from . import _canonaut as raw
 from ._canonaut import CanonResult as _RawCanonResult
 
 __all__ = [
     "canonize",
+    "canonize_many",
     "are_isomorphic",
     "automorphism_group_order",
     "enumerate_graphs",
@@ -221,19 +224,19 @@ class CanonResult:
         only when ``canonize(..., generators=True)``).
     """
 
+    # The attributes are converted from the raw result on first access and
+    # cached, so results whose only use is canonical_bytes() stay cheap.
     __slots__ = (
-        "labeling",
-        "orbits",
-        "canonical_edges",
-        "canonical_edge_colors",
-        "group_size1",
-        "group_size2",
-        "num_generators",
-        "num_orbits",
-        "generators",
         "_raw",
+        "_node_list",
         "_color_palette",
         "_edge_palette",
+        "_edge_values",
+        "_labeling",
+        "_orbits",
+        "_canonical_edges",
+        "_canonical_edge_colors",
+        "_generators",
     )
 
     def __init__(
@@ -244,31 +247,74 @@ class CanonResult:
         edge_palette=None,
         edge_values=None,
     ):
-        n = len(node_list)
         self._raw = raw_result
+        self._node_list = node_list
         self._color_palette = color_palette
         self._edge_palette = edge_palette
-        # PyO3 Vec getters copy the list; fetch each once to keep conversion linear.
-        raw_labeling = raw_result.labeling
-        raw_orbits = raw_result.orbits
-        self.labeling = [node_list[vertex] for vertex in raw_labeling]
-        groups: dict = {}
-        for v in range(n):
-            groups.setdefault(raw_orbits[v], []).append(node_list[v])
-        self.orbits = list(groups.values())
-        self.canonical_edges = raw_result.canonical_edges
-        raw_edge_colors = raw_result.canonical_edge_colors
-        self.canonical_edge_colors = (
-            None if raw_edge_colors is None else [edge_values[color] for color in raw_edge_colors]
-        )
-        self.group_size1 = raw_result.group_size1
-        self.group_size2 = raw_result.group_size2
-        self.num_generators = raw_result.num_generators
-        self.num_orbits = raw_result.num_orbits
-        self.generators = [
-            {node_list[v]: node_list[perm[v]] for v in range(n)}
-            for perm in raw_result.generators
-        ]
+        self._edge_values = edge_values
+        self._labeling = self._orbits = self._canonical_edges = None
+        self._canonical_edge_colors = self._generators = None
+
+    @property
+    def labeling(self) -> list:
+        if self._labeling is None:
+            node_list = self._node_list
+            self._labeling = [node_list[vertex] for vertex in self._raw.labeling]
+        return self._labeling
+
+    @property
+    def orbits(self) -> list:
+        if self._orbits is None:
+            # PyO3 Vec getters copy the list; fetch once to stay linear.
+            raw_orbits = self._raw.orbits
+            groups: dict = {}
+            for v, node in enumerate(self._node_list):
+                groups.setdefault(raw_orbits[v], []).append(node)
+            self._orbits = list(groups.values())
+        return self._orbits
+
+    @property
+    def canonical_edges(self) -> list:
+        if self._canonical_edges is None:
+            self._canonical_edges = self._raw.canonical_edges
+        return self._canonical_edges
+
+    @property
+    def canonical_edge_colors(self):
+        if self._canonical_edge_colors is None:
+            raw_edge_colors = self._raw.canonical_edge_colors
+            if raw_edge_colors is None:
+                return None
+            values = self._edge_values
+            self._canonical_edge_colors = [values[color] for color in raw_edge_colors]
+        return self._canonical_edge_colors
+
+    @property
+    def group_size1(self) -> float:
+        return self._raw.group_size1
+
+    @property
+    def group_size2(self) -> int:
+        return self._raw.group_size2
+
+    @property
+    def num_generators(self) -> int:
+        return self._raw.num_generators
+
+    @property
+    def num_orbits(self) -> int:
+        return self._raw.num_orbits
+
+    @property
+    def generators(self) -> list:
+        if self._generators is None:
+            node_list = self._node_list
+            n = len(node_list)
+            self._generators = [
+                {node_list[v]: node_list[perm[v]] for v in range(n)}
+                for perm in self._raw.generators
+            ]
+        return self._generators
 
     def canonical_bytes(self) -> bytes:
         """Hashable canonical key: equal iff the two graphs are isomorphic."""
@@ -360,6 +406,73 @@ def canonize(
             n, p.edge_idx, directed=p.directed, generators=generators, colors=p.color_idx
         )
     return CanonResult(raw_result, p.node_list, p.color_palette, p.edge_palette, p.edge_values)
+
+
+def canonize_many(graphs, *, nodes=None, directed=False, generators=False, threads=None):
+    """
+    Canonize many graphs at once, on several threads.
+
+    Each graph is an edge list or a graph-like object, as for `canonize`. The
+    graphs are translated to integer vertices here, then canonized in Rust
+    without holding the GIL, one manager per thread. The results are the
+    same as calling `canonize` on each graph, in the same order.
+
+    Vertex colors, edge colors and multigraphs are not supported here; use
+    `canonize` for those.
+
+    Parameters
+    ----------
+    graphs : iterable
+    nodes : list, optional
+        One node list (or ``None``) per graph, as `canonize`'s ``nodes``.
+    directed : bool, optional
+        Applied to every graph, unless a graph-like object says otherwise;
+        all graphs must then agree.
+    generators : bool, optional
+    threads : int, optional
+        Worker threads; ``None`` uses one per core.
+
+    Returns
+    -------
+    list[CanonResult]
+
+    Examples
+    --------
+    >>> import canonaut
+    >>> results = canonaut.canonize_many([[(0, 1), (1, 2)], [("a", "b"), ("b", "c")]])
+    >>> results[0].canonical_bytes() == results[1].canonical_bytes()
+    True
+    """
+    graphs = list(graphs)
+    node_lists = [None] * len(graphs) if nodes is None else list(nodes)
+    if len(node_lists) != len(graphs):
+        raise ValueError(f"nodes has length {len(node_lists)} but there are {len(graphs)} graphs")
+    # Building many small containers would otherwise trigger collections
+    # that rescan everything built so far, which costs more than the
+    # canonization itself on small graphs.
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        prepared = []
+        for graph, graph_nodes in zip(graphs, node_lists):
+            p = _prepare(graph, graph_nodes, None, directed)
+            if p.colored_edges is not None:
+                raise ValueError("canonize_many does not support multigraphs; use canonize")
+            prepared.append(p)
+        directions = {p.directed for p in prepared}
+        if len(directions) > 1:
+            raise ValueError("canonize_many needs all graphs directed or all undirected")
+        is_directed = directions.pop() if directions else directed
+        raw_results = raw.canonize_many(
+            [(len(p.node_list), p.edge_idx) for p in prepared],
+            directed=is_directed,
+            generators=generators,
+            threads=threads,
+        )
+        return [CanonResult(r, p.node_list) for r, p in zip(raw_results, prepared)]
+    finally:
+        if collecting:
+            gc.enable()
 
 
 def are_isomorphic(

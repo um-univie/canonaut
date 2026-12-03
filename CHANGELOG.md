@@ -35,8 +35,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `convert` command. Graphs with loops are canonized in digraph mode, as in
   nauty.
 
+- `-jN` for `canon`, `aut`, `iso` and `classes`: N worker threads, with
+  output identical to one thread. On 2,000,000 graphs on 10 vertices,
+  `canon` runs 4.8 times as fast with 8 threads and 7.7 times with 16;
+  `classes` gains less (3 times), as it forms the classes on one thread.
+- Python `canonize_many` canonizes a list of graphs on several threads
+  without holding the GIL.
+
 ### Changed
 
+- Python `CanonResult` converts its list attributes on first access, which
+  makes a loop of `canonize` calls 3.3 times as fast on small graphs.
+- `canonaut aut` builds a stabilizer chain only for groups larger than
+  10^10 and is 1.3 times as fast.
 - `canonaut-enum` is now `canonaut enum`, with the same options. Errors exit
   with status 2.
 - graph6 parsing walks the adjacency bits with a running row and column

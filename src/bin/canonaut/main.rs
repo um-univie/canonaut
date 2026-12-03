@@ -5,7 +5,7 @@
 mod enumerate;
 
 use canonaut::generators;
-use canonaut::graph6::{Record, RecordReader, write_digraph6, write_graph6, write_sparse6};
+use canonaut::graph6::{Record, parse_record, write_digraph6, write_graph6, write_sparse6};
 use canonaut::group::PermutationGroup;
 use canonaut::structs::{CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph};
 use canonaut::utilities::words_needed;
@@ -50,6 +50,8 @@ isomorphic exactly when their canonical forms are equal.
                    0,0,1,1); the labeling only swaps vertices of equal color
                    and orders the colors by value
   --output=FORMAT  graph6, sparse6 or digraph6 (default: the input's format)
+  -jN, --jobs=N    run N worker threads (0: one per core); the output is
+                   the same for every N
 ";
 
 const AUT_HELP: &str = "Usage: canonaut aut [-gos] [--colors=LIST] [file ...]
@@ -61,6 +63,8 @@ its number of vertex orbits and the number of generators found.
                     smallest vertex in that orbit
   -s, --sparse      use the sparse backend
   --colors=LIST     vertex colors; automorphisms preserve them
+  -jN, --jobs=N    run N worker threads (0: one per core); the output is
+                   the same for every N
 ";
 
 const ISO_HELP: &str = "Usage: canonaut iso [-s] [--colors=LIST] FILE1 FILE2
@@ -69,6 +73,8 @@ or 'no' for each pair. The files must hold the same number of graphs.
 Exit status: 0 if all pairs are isomorphic, 1 if some are not, 2 on error.
   -s, --sparse     use the sparse backend
   --colors=LIST    vertex colors; isomorphisms must preserve them
+  -jN, --jobs=N    run N worker threads (0: one per core); the output is
+                   the same for every N
 ";
 
 const CLASSES_HELP: &str =
@@ -82,6 +88,8 @@ first appearance, and a summary on standard error.
   -s, --sparse     use the sparse backend
   --colors=LIST    vertex colors; isomorphisms must preserve them
   --output=FORMAT  graph6, sparse6 or digraph6 (default: the input's format)
+  -jN, --jobs=N    run N worker threads (0: one per core); the output is
+                   the same for every N
 ";
 
 const CONVERT_HELP: &str = "Usage: canonaut convert --output=FORMAT [file ...]
@@ -154,6 +162,7 @@ struct Options {
     sparse: bool,
     colors: Option<Vec<u32>>,
     output: Option<Format>,
+    jobs: usize,
     files: Vec<String>,
 }
 
@@ -198,6 +207,7 @@ fn parse_options(
         sparse: false,
         colors: None,
         output: None,
+        jobs: 1,
         files: Vec::new(),
     };
     let mut literal = false;
@@ -212,6 +222,15 @@ fn parse_options(
             options.colors = Some(parse_colors(list)?);
         } else if let Some(name) = arg.strip_prefix("--output=").filter(|_| output) {
             options.output = Some(Format::parse(name)?);
+        } else if let Some(count) = arg
+            .strip_prefix("--jobs=")
+            .or_else(|| arg.strip_prefix("-j"))
+            .filter(|_| allowed.contains('j'))
+        {
+            options.jobs = match number(count)? {
+                0 => std::thread::available_parallelism().map_or(1, usize::from),
+                jobs => jobs,
+            };
         } else if let Some(name) = arg.strip_prefix("--") {
             let flag = long
                 .iter()
@@ -265,19 +284,211 @@ fn source_name(file: &str) -> &str {
     if file == "-" { "standard input" } else { file }
 }
 
-/// Calls `visit` on every record of every file, standard input if none.
-fn for_each_record(
-    files: &[String],
-    mut visit: impl FnMut(Record) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let stdin = ["-".to_owned()];
-    let files = if files.is_empty() { &stdin[..] } else { files };
-    for file in files {
-        for record in RecordReader::new(open(file)?) {
-            visit(record.map_err(|error| format!("{}: {error}", source_name(file)))?)?;
+/// Where a line sits in a batch's text buffer, and where it came from.
+#[derive(Clone, Copy)]
+struct LineRef {
+    start: usize,
+    end: usize,
+    number: usize,
+    file: usize,
+}
+
+impl LineRef {
+    /// Parses the line; `names` are the input names by file index.
+    fn parse(self, text: &[u8], names: &[String]) -> Result<Record, String> {
+        parse_record(&text[self.start..self.end]).map_err(|error| {
+            format!(
+                "{}: graph6 line {}: {error}",
+                source_name(&names[self.file]),
+                self.number
+            )
+        })
+    }
+}
+
+/// Input names, standard input if none.
+fn input_names(files: &[String]) -> Vec<String> {
+    if files.is_empty() {
+        vec!["-".to_owned()]
+    } else {
+        files.to_vec()
+    }
+}
+
+/// Reads the non-blank lines of several inputs in turn, appending each to
+/// a caller's buffer so that a batch of lines needs no allocation per line.
+struct LineSource {
+    names: Vec<String>,
+    /// File index of `names[0]` in the caller's list of names.
+    first_index: usize,
+    next_file: usize,
+    input: Option<Box<dyn BufRead>>,
+    number: usize,
+    failed: bool,
+}
+
+impl LineSource {
+    fn new(names: &[String], first_index: usize) -> Self {
+        Self {
+            names: names.to_vec(),
+            first_index,
+            next_file: 0,
+            input: None,
+            number: 0,
+            failed: false,
         }
     }
-    Ok(())
+
+    /// Appends the next non-blank line, without its newline, to `text`.
+    fn next(&mut self, text: &mut Vec<u8>) -> Option<Result<LineRef, Error>> {
+        while !self.failed {
+            let Some(input) = self.input.as_mut() else {
+                let name = self.names.get(self.next_file)?;
+                match open(name) {
+                    Ok(input) => self.input = Some(input),
+                    Err(error) => {
+                        self.failed = true;
+                        return Some(Err(error));
+                    }
+                }
+                self.next_file += 1;
+                self.number = 0;
+                continue;
+            };
+            let start = text.len();
+            match input.read_until(b'\n', text) {
+                Ok(0) => {
+                    self.input = None;
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    text.truncate(start);
+                    continue;
+                }
+                Err(error) => {
+                    self.failed = true;
+                    let name = source_name(&self.names[self.next_file - 1]);
+                    return Some(Err(format!("{name}: reading graph6 input: {error}").into()));
+                }
+            }
+            self.number += 1;
+            if text.last() == Some(&b'\n') {
+                text.pop();
+            }
+            if text.len() == start || text[start..] == *b"\r" {
+                text.truncate(start);
+                continue;
+            }
+            return Some(Ok(LineRef {
+                start,
+                end: text.len(),
+                number: self.number,
+                file: self.first_index + self.next_file - 1,
+            }));
+        }
+        None
+    }
+}
+
+/// The records of every input in turn, parsed on this thread.
+fn records(files: &[String]) -> impl Iterator<Item = Result<Record, Error>> {
+    let names = input_names(files);
+    let mut source = LineSource::new(&names, 0);
+    let mut text = Vec::new();
+    std::iter::from_fn(move || {
+        text.clear();
+        let line = source.next(&mut text)?;
+        Some(line.and_then(|line| Ok(line.parse(&text, &names)?)))
+    })
+}
+
+/// Items per worker in each batch.
+const BATCH_PER_JOB: usize = 1024;
+
+/// Runs `work` on every item with one backend per job. Items are read in
+/// batches on this thread by `next`, which appends their text to a shared
+/// buffer; each worker takes a contiguous slice of the batch and appends
+/// its output to its own buffer. The buffers are written to `output`, and
+/// the other results passed to `sink`, in input order, so the output does
+/// not depend on the number of jobs. Nothing is allocated per item here,
+/// and no buffer is freed on another thread than the one that made it,
+/// which keeps the workers from contending in the allocator.
+fn process<I: Copy + Send + Sync, T: Send>(
+    mut next: impl FnMut(&mut Vec<u8>) -> Option<Result<I, Error>>,
+    backends: &mut [Backend],
+    work: impl Fn(&mut Backend, &[u8], I, &mut Vec<u8>) -> Result<T, String> + Sync,
+    output: &mut impl Write,
+    mut sink: impl FnMut(T) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let jobs = backends.len().max(1);
+    let mut text = Vec::new();
+    let mut items = Vec::new();
+    let mut outputs: Vec<Vec<u8>> = vec![Vec::new(); jobs];
+    loop {
+        text.clear();
+        items.clear();
+        let mut read_error = None;
+        while items.len() < BATCH_PER_JOB * jobs {
+            match next(&mut text) {
+                None => break,
+                Some(Ok(item)) => items.push(item),
+                Some(Err(error)) => {
+                    read_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if items.is_empty() && read_error.is_none() {
+            return Ok(());
+        }
+        let slice = items.len().div_ceil(jobs).max(1);
+        let run = |backend: &mut Backend, slice: &[I], out: &mut Vec<u8>| {
+            out.clear();
+            let mut results = Vec::with_capacity(slice.len());
+            for &item in slice {
+                let result = work(backend, &text, item, out);
+                let failed = result.is_err();
+                results.push(result);
+                if failed {
+                    break;
+                }
+            }
+            results
+        };
+        let results: Vec<Vec<Result<T, String>>> = if jobs == 1 {
+            vec![run(&mut backends[0], &items, &mut outputs[0])]
+        } else {
+            let run = &run;
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = items
+                    .chunks(slice)
+                    .zip(backends.iter_mut().zip(outputs.iter_mut()))
+                    .map(|(slice, (backend, out))| scope.spawn(move || run(backend, slice, out)))
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().expect("worker thread panicked"))
+                    .collect()
+            })
+        };
+        for (results, out) in results.into_iter().zip(&outputs) {
+            output.write_all(out)?;
+            for result in results {
+                sink(result?)?;
+            }
+        }
+        if let Some(error) = read_error {
+            return Err(error);
+        }
+    }
+}
+
+/// `jobs` backends.
+fn backends(options: &Options, canonical: bool) -> Vec<Backend> {
+    (0..options.jobs.max(1))
+        .map(|_| Backend::new(options, canonical))
+        .collect()
 }
 
 /// A graph to write: a dense matrix, or adjacency lists with their
@@ -383,12 +594,30 @@ fn fill_sparse(dense: &DenseGraph, sparse: &mut SparseGraph) {
     sparse.number_of_directed_edges = sparse.adjacency_list.len();
 }
 
-/// Group data for `aut`.
-struct Automorphisms {
-    order: String,
-    orbits: Vec<u32>,
-    orbit_count: u32,
-    generators: Vec<Vec<u32>>,
+/// What `aut` writes after the summary line.
+#[derive(Clone, Copy)]
+struct AutOutput {
+    generators: bool,
+    orbits: bool,
+}
+
+/// A byte string that is equal for two canonical forms exactly when they
+/// are equal: graph6 where it fits, otherwise sparse6 (undirected, loops or
+/// the sparse backend) or digraph6.
+fn key_of(form: Form<'_>) -> Result<Vec<u8>, Error> {
+    let mut key = Vec::new();
+    let format = match form {
+        _ if form.directed() => Format::Digraph6,
+        Form::Dense(_) => Format::Graph6,
+        Form::Sparse(..) => Format::Sparse6,
+    };
+    if form.write(format, &mut key).is_err() {
+        // An undirected graph with loops.
+        key.clear();
+        form.write(Format::Sparse6, &mut key)?;
+    }
+    key.pop();
+    Ok(key)
 }
 
 /// Runs the dense or the sparse backend with optional vertex colors.
@@ -405,6 +634,8 @@ struct Backend {
     form: DenseGraph,
     form_directed: DenseGraph,
     labeling: Vec<u32>,
+    /// Generators of the last group, `n` entries each.
+    generators: Vec<u32>,
 }
 
 /// The adjacency lists of a record and whether it is directed.
@@ -458,6 +689,7 @@ impl Backend {
             form: DenseGraph::new(0),
             form_directed: DenseGraph::new_directed(0),
             labeling: Vec::new(),
+            generators: Vec::new(),
         }
     }
 
@@ -519,66 +751,82 @@ impl Backend {
     /// sparse6 (undirected, loops or the sparse backend) or digraph6.
     fn key(&mut self, record: &mut Record) -> Result<Vec<u8>, Error> {
         let (form, _) = self.canonical(record)?;
-        let mut key = Vec::new();
-        let format = match form {
-            _ if form.directed() => Format::Digraph6,
-            Form::Dense(_) => Format::Graph6,
-            Form::Sparse(..) => Format::Sparse6,
-        };
-        if form.write(format, &mut key).is_err() {
-            // An undirected graph with loops.
-            key.clear();
-            form.write(Format::Sparse6, &mut key)?;
-        }
-        key.pop();
-        Ok(key)
+        key_of(form)
     }
 
-    fn automorphisms(&mut self, record: &mut Record) -> Result<Automorphisms, Error> {
+    /// Writes the group order, orbit count and generator count of the
+    /// record's automorphism group to `out`, then what `extra` asks for.
+    /// Allocates nothing per graph beyond the record itself.
+    fn automorphisms(
+        &mut self,
+        record: &mut Record,
+        extra: AutOutput,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         let n = record.number_of_vertices();
-        let colors = Self::colors_for(&self.colors, n)?.map(<[u32]>::to_vec);
-        let (group, statistics, orbits) = if self.sparse {
+        let colors = Self::colors_for(&self.colors, n)?;
+        let generators = &mut self.generators;
+        generators.clear();
+        let mut collect = |generator: &[u32]| generators.extend_from_slice(&generator[..n]);
+        let (statistics, orbits) = if self.sparse {
             let (graph, directed) = sparse_of(record, &mut self.sparse_input)?;
             let manager = if directed {
                 &mut self.sparse_directed
             } else {
                 &mut self.sparse_manager
             };
-            let mut generators = Vec::new();
-            manager.canonize_graph_with_generators(graph, colors.as_deref(), |generator| {
-                generators.push(generator[..n].to_vec())
-            });
-            let group = PermutationGroup::from_generators(n, &generators);
-            (group, *manager.statistics(), manager.orbits()[..n].to_vec())
+            manager.canonize_graph_with_generators(graph, colors, &mut collect);
+            (*manager.statistics(), &manager.orbits()[..n])
         } else {
             let graph = dense_of(record, &mut self.dense_input)?;
             if let Some(colors) = colors {
-                graph.set_colors(colors);
+                graph.set_colors(colors.to_vec());
             }
-            let group = self.dense.automorphism_group_of_graph(graph);
-            let manager = &self.dense;
-            (group, *manager.statistics(), manager.orbits()[..n].to_vec())
+            self.dense
+                .canonize_graph_with_generators(graph, &mut collect);
+            (*self.dense.statistics(), &self.dense.orbits()[..n])
         };
-        let order = match group.order() {
-            Some(order) => order.to_string(),
+        let count = self.generators.len().checked_div(n).unwrap_or(0);
+        // nauty keeps the order as mantissa * 10^exponent and moves factors
+        // of 10^10 into the exponent, so with exponent 0 the mantissa is the
+        // exact order. Only larger groups need a stabilizer chain.
+        let exact = if statistics.group_size2 == 0 {
+            Some(statistics.group_size1 as u128)
+        } else {
+            let generators: Vec<Vec<u32>> = self
+                .generators
+                .chunks_exact(n)
+                .map(<[u32]>::to_vec)
+                .collect();
+            PermutationGroup::from_generators(n, &generators).order()
+        };
+        match exact {
+            Some(order) => write!(out, "order={order}")?,
             None => {
-                // nauty keeps the order as mantissa * 10^exponent without
-                // normalising the mantissa.
                 let (mut mantissa, mut exponent) =
                     (statistics.group_size1, statistics.group_size2 as i64);
                 while mantissa >= 10.0 {
                     mantissa /= 10.0;
                     exponent += 1;
                 }
-                format!("{mantissa:.10}e{exponent}")
+                write!(out, "order={mantissa:.10}e{exponent}")?
             }
-        };
-        Ok(Automorphisms {
-            order,
-            orbits,
-            orbit_count: statistics.number_of_orbits,
-            generators: group.generators().to_vec(),
-        })
+        }
+        writeln!(
+            out,
+            " orbits={} generators={count}",
+            statistics.number_of_orbits
+        )?;
+        if extra.generators && n > 0 {
+            for generator in self.generators.chunks_exact(n) {
+                write_cycles(out, generator)?;
+            }
+        }
+        if extra.orbits {
+            write_list(out, orbits)?;
+            writeln!(out)?;
+        }
+        Ok(())
     }
 }
 
@@ -618,68 +866,68 @@ fn write_cycles(output: &mut impl Write, permutation: &[u32]) -> io::Result<()> 
 }
 
 fn canon(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "l", &[("labeling", 'l')], true)? else {
+    let Some(options) = parse_options(args, "lj", &[("labeling", 'l')], true)? else {
         print!("{CANON_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
     let labeling = options.has('l');
-    let mut backend = Backend::new(&options, true);
+    let names = input_names(&options.files);
+    let mut source = LineSource::new(&names, 0);
     let mut output = stdout();
-    let mut line = Vec::new();
-    for_each_record(&options.files, |mut record| {
-        let format = options.output.unwrap_or(Format::of(&record));
-        let (form, lab) = backend.canonical(&mut record)?;
-        if labeling {
-            line.clear();
-            form.write(format, &mut line)?;
-            line.pop();
-            output.write_all(&line)?;
-            output.write_all(b"\t")?;
-            write_list(&mut output, lab)?;
-            output.write_all(b"\n")?;
-        } else {
-            form.write(format, &mut output)?;
-        }
-        Ok(())
-    })?;
+    process(
+        |text| source.next(text),
+        &mut backends(&options, true),
+        |backend, text, line, out| {
+            let mut record = line.parse(text, &names)?;
+            let format = options.output.unwrap_or(Format::of(&record));
+            let (form, lab) = backend.canonical(&mut record).map_err(|e| e.to_string())?;
+            form.write(format, out).map_err(|e| e.to_string())?;
+            if labeling {
+                out.pop();
+                out.push(b'\t');
+                write_list(out, lab).map_err(|e| e.to_string())?;
+                out.push(b'\n');
+            }
+            Ok(())
+        },
+        &mut output,
+        |()| Ok(()),
+    )?;
     output.flush()?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn aut(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "go", &[("generators", 'g'), ("orbits", 'o')], false)?
+    let Some(options) = parse_options(args, "goj", &[("generators", 'g'), ("orbits", 'o')], false)?
     else {
         print!("{AUT_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
-    let mut backend = Backend::new(&options, false);
+    let extra = AutOutput {
+        generators: options.has('g'),
+        orbits: options.has('o'),
+    };
+    let names = input_names(&options.files);
+    let mut source = LineSource::new(&names, 0);
     let mut output = stdout();
-    for_each_record(&options.files, |mut record| {
-        let group = backend.automorphisms(&mut record)?;
-        writeln!(
-            output,
-            "order={} orbits={} generators={}",
-            group.order,
-            group.orbit_count,
-            group.generators.len()
-        )?;
-        if options.has('g') {
-            for generator in &group.generators {
-                write_cycles(&mut output, generator)?;
-            }
-        }
-        if options.has('o') {
-            write_list(&mut output, &group.orbits)?;
-            writeln!(output)?;
-        }
-        Ok(())
-    })?;
+    process(
+        |text| source.next(text),
+        &mut backends(&options, false),
+        |backend, text, line, out| {
+            let mut record = line.parse(text, &names)?;
+            backend
+                .automorphisms(&mut record, extra, out)
+                .map_err(|e| e.to_string())
+        },
+        &mut output,
+        |()| Ok(()),
+    )?;
     output.flush()?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
-    let Some(options) = parse_options(args, "", &[], false)? else {
+    let Some(options) = parse_options(args, "j", &[], false)? else {
         print!("{ISO_HELP}");
         return Ok(ExitCode::SUCCESS);
     };
@@ -689,30 +937,34 @@ fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     if first == "-" && second == "-" {
         return Err("only one of the files can be standard input".into());
     }
-    let mut backend = Backend::new(&options, true);
-    let mut firsts = RecordReader::new(open(first)?);
-    let mut seconds = RecordReader::new(open(second)?);
+    let names = vec![first.clone(), second.clone()];
+    let mut firsts = LineSource::new(&names[..1], 0);
+    let mut seconds = LineSource::new(&names[1..], 1);
     let mut output = stdout();
     let mut all = true;
-    loop {
-        let (mut a, mut b) = match (firsts.next(), seconds.next()) {
-            (None, None) => break,
-            (Some(a), Some(b)) => (
-                a.map_err(|error| format!("{}: {error}", source_name(first)))?,
-                b.map_err(|error| format!("{}: {error}", source_name(second)))?,
-            ),
-            (Some(_), None) => {
-                return Err(format!("{} has fewer graphs", source_name(second)).into());
-            }
-            (None, Some(_)) => {
-                return Err(format!("{} has fewer graphs", source_name(first)).into());
-            }
-        };
-        let same = a.number_of_vertices() == b.number_of_vertices()
-            && backend.key(&mut a)? == backend.key(&mut b)?;
-        all &= same;
-        writeln!(output, "{}", if same { "yes" } else { "no" })?;
-    }
+    process(
+        |text| match (firsts.next(text), seconds.next(text)) {
+            (None, None) => None,
+            (Some(a), Some(b)) => Some(a.and_then(|a| Ok((a, b?)))),
+            (Some(_), None) => Some(Err(
+                format!("{} has fewer graphs", source_name(second)).into()
+            )),
+            (None, Some(_)) => Some(Err(
+                format!("{} has fewer graphs", source_name(first)).into()
+            )),
+        },
+        &mut backends(&options, true),
+        |backend, text, (a, b), _| {
+            let (mut a, mut b) = (a.parse(text, &names)?, b.parse(text, &names)?);
+            let mut key = |record: &mut Record| backend.key(record).map_err(|e| e.to_string());
+            Ok(a.number_of_vertices() == b.number_of_vertices() && key(&mut a)? == key(&mut b)?)
+        },
+        &mut io::sink(),
+        |same| {
+            all &= same;
+            Ok(writeln!(output, "{}", if same { "yes" } else { "no" })?)
+        },
+    )?;
     output.flush()?;
     Ok(if all {
         ExitCode::SUCCESS
@@ -724,7 +976,7 @@ fn iso(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
 fn classes(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
     let Some(options) = parse_options(
         args,
-        "ckq",
+        "ckqj",
         &[("count", 'c'), ("canonical", 'k'), ("quiet", 'q')],
         true,
     )?
@@ -733,35 +985,53 @@ fn classes(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
         return Ok(ExitCode::SUCCESS);
     };
     let started = Instant::now();
-    let mut backend = Backend::new(&options, true);
     // Canonical key -> index into `found`, which holds the graph to write
-    // and the class size, in order of first appearance.
+    // and the class size, in order of first appearance. Workers compute the
+    // key and the line to show; the classes are formed here, in input order.
     let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut found: Vec<(Vec<u8>, usize)> = Vec::new();
     let mut read = 0usize;
-    for_each_record(&options.files, |mut record| {
-        read += 1;
-        let format = options.output.unwrap_or(Format::of(&record));
-        let key = backend.key(&mut record)?;
-        match index.get(&key) {
-            Some(&class) => found[class].1 += 1,
-            None => {
+    let canonical = options.has('k');
+    let names = input_names(&options.files);
+    let mut source = LineSource::new(&names, 0);
+    process(
+        |text| source.next(text),
+        &mut backends(&options, true),
+        |backend, text, line, _| {
+            let mut record = line.parse(text, &names)?;
+            let format = options.output.unwrap_or(Format::of(&record));
+            if canonical {
+                // The key and the line shown come from one canonization.
+                let (form, _) = backend.canonical(&mut record).map_err(|e| e.to_string())?;
+                let key = key_of(form).map_err(|e| e.to_string())?;
                 let mut shown = Vec::new();
-                if options.has('k') {
-                    backend
-                        .canonical(&mut record)?
-                        .0
-                        .write(format, &mut shown)?;
-                } else {
-                    Form::of(&record)?.write(format, &mut shown)?;
-                }
-                shown.pop();
-                index.insert(key, found.len());
-                found.push((shown, 1));
+                form.write(format, &mut shown).map_err(|e| e.to_string())?;
+                Ok((key, shown))
+            } else {
+                // Encoded here rather than by the sink, which is serial.
+                let key = backend.key(&mut record).map_err(|e| e.to_string())?;
+                let mut shown = Vec::new();
+                Form::of(&record)
+                    .and_then(|form| form.write(format, &mut shown))
+                    .map_err(|e| e.to_string())?;
+                Ok((key, shown))
             }
-        }
-        Ok(())
-    })?;
+        },
+        &mut io::sink(),
+        |(key, shown)| {
+            read += 1;
+            match index.get(&key) {
+                Some(&class) => found[class].1 += 1,
+                None => {
+                    let mut line = shown;
+                    line.pop();
+                    index.insert(key, found.len());
+                    found.push((line, 1));
+                }
+            }
+            Ok(())
+        },
+    )?;
     let mut output = stdout();
     for (graph, count) in &found {
         if options.has('c') {
@@ -790,9 +1060,9 @@ fn convert(args: impl Iterator<Item = String>) -> Result<ExitCode, Error> {
         .output
         .ok_or("missing --output=FORMAT (see canonaut convert --help)")?;
     let mut output = stdout();
-    for_each_record(&options.files, |record| {
-        Form::of(&record)?.write(format, &mut output)
-    })?;
+    for record in records(&options.files) {
+        Form::of(&record?)?.write(format, &mut output)?;
+    }
     output.flush()?;
     Ok(ExitCode::SUCCESS)
 }
