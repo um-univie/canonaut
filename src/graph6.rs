@@ -8,7 +8,7 @@
 //! Adjacency: upper triangle (j=1..n-1, i=0..j-1), LSB-right packed 6 bits/byte,
 //! each byte stored as value + 63.
 
-use crate::structs::graph::{DenseGraph, add_one_edge};
+use crate::structs::graph::DenseGraph;
 use crate::utilities::words_needed;
 
 /// Why a graph6 record could not be decoded.
@@ -121,19 +121,29 @@ pub fn parse_graph6(input: &[u8]) -> Result<DenseGraph, Graph6Error> {
         .filter(|&words| words <= isize::MAX as usize / size_of::<usize>())
         .ok_or(Graph6Error::UnsupportedOrder)?;
     let mut adjacency = vec![0usize; graph_words];
-    let mut bit_index = 0usize;
+    let words = words_per_vertex as usize;
+    let bits = usize::BITS as usize;
+    let top = 1usize << (bits - 1);
 
-    // Upper triangle: column from 1..vertex_count, row from 0..column
-    for column in 1..vertex_count {
-        for row in 0..column {
-            let data_byte_index = bit_index / 6;
-            let bit_offset_in_byte = 5 - (bit_index % 6); // MSB-first within each 6-bit group
-
-            if ((adjacency_data[data_byte_index] - 63) >> bit_offset_in_byte) & 1 == 1 {
-                add_one_edge(&mut adjacency, row, column, words_per_vertex);
+    // Bits run down the columns of the upper triangle: (0,1), (0,2), (1,2),
+    // (0,3), ... Walk them with a running (row, column) instead of deriving
+    // both from a bit index, and skip empty sextets six positions at a time.
+    let (mut row, mut column) = (0usize, 1usize);
+    'data: for &byte in adjacency_data {
+        let sextet = byte - 63;
+        for shift in (0..6).rev() {
+            if column >= vertex_count {
+                break 'data;
             }
-
-            bit_index += 1;
+            if (sextet >> shift) & 1 == 1 {
+                adjacency[row * words + column / bits] |= top >> (column % bits);
+                adjacency[column * words + row / bits] |= top >> (row % bits);
+            }
+            row += 1;
+            if row == column {
+                row = 0;
+                column += 1;
+            }
         }
     }
 

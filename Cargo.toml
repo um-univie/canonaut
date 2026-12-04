@@ -25,7 +25,7 @@ exclude = ["/repro/", "/.github/", "/.zenodo.json"]
 c-nauty-bench = []
 # Builds the measurement binaries `memcheck` (heap traffic and peak RSS for
 # repro/) and `profile` (a workload loop for profilers), so that
-# `cargo install canonaut` installs only `canonaut-enum`.
+# `cargo install canonaut` installs only the `canonaut` command-line tool.
 dev-tools = []
 
 [dependencies]

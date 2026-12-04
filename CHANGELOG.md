@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The `canonaut` command-line tool, with the commands `canon` (canonical
+  forms in graph6, optionally with the labeling), `aut` (group order, orbits
+  and generators), `iso` (pairwise isomorphism tests), `classes` (one graph
+  per isomorphism class, with counts), `enum` (graph enumeration) and `gen`
+  (the families of the `generators` module). `canon`, `aut`, `iso` and
+  `classes` take vertex colors and can use the sparse backend. The canonical
+  forms are byte-identical to nauty's `labelg` and `labelg -S`.
+
+### Changed
+
+- `canonaut-enum` is now `canonaut enum`, with the same options. Errors exit
+  with status 2.
+- graph6 parsing walks the adjacency bits with a running row and column
+  instead of dividing for each bit, which shortens `canon` runs on files of
+  small graphs.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

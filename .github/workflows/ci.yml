@@ -51,9 +51,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # 1.1.0 supports 32-bit word sizes; keep the library and the canonaut-enum
+      # 1.1.0 supports 32-bit word sizes; keep the library and the canonaut
       # binary building for wasm32 without an OS entropy source.
-      - run: cargo check --locked --lib --bin canonaut-enum --target wasm32-unknown-unknown
+      - run: cargo check --locked --lib --bin canonaut --target wasm32-unknown-unknown
 
   lint:
     name: fmt + clippy
