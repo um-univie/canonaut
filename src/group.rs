@@ -337,6 +337,43 @@ impl PermutationGroup {
         }
     }
 
+    /// The element at position `index` in the order
+    /// [`for_each_element`](Self::for_each_element) visits them, or `None`
+    /// if `index` is not below the group order. Each call costs
+    /// O(degree × chain length), so it suits random access and sampling
+    /// (draw `index` uniformly below the order) without listing the group.
+    ///
+    /// ```
+    /// use canonaut::group::PermutationGroup;
+    /// let group = PermutationGroup::from_generators(3, &[vec![1, 2, 0]]);
+    /// assert_eq!(group.element(0), Some(vec![0, 1, 2]));
+    /// assert!(group.element(2).is_some());
+    /// assert_eq!(group.element(3), None);
+    /// ```
+    pub fn element(&self, mut index: u128) -> Option<Vec<u32>> {
+        // The odometer in for_each_element has level 0 as its least
+        // significant digit; decode the digits the same way.
+        let mut choice = Vec::with_capacity(self.levels.len());
+        for level in &self.levels {
+            let length = level.representatives.len() as u128;
+            choice.push((index % length) as usize);
+            index /= length;
+        }
+        if index != 0 {
+            return None;
+        }
+        let mut element: Vec<u32> = (0..self.degree as u32).collect();
+        // partial[k] = rep_k applied after partial[k + 1], from the deepest
+        // level up.
+        for (level, &j) in self.levels.iter().zip(&choice).rev() {
+            let rep = &level.representatives[j];
+            for y in &mut element {
+                *y = rep[*y as usize];
+            }
+        }
+        Some(element)
+    }
+
     /// Every element, the identity first.
     ///
     /// # Panics

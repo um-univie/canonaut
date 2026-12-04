@@ -182,7 +182,7 @@ fn aut_reports_orders_orbits_and_generators() {
     let complete = stdout(canonaut(&["gen", "complete", "40"], b""));
     assert_eq!(
         stdout(canonaut(&["aut"], complete.as_bytes())),
-        "order=8.1591528325e47 orbits=1 generators=39\n"
+        "order=815915283247897734345611269596115894272000000000 orbits=1 generators=39\n"
     );
     let empty = stdout(canonaut(&["gen", "empty", "3"], b""));
     assert_eq!(

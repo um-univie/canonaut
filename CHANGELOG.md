@@ -41,13 +41,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `classes` gains less (3 times), as it forms the classes on one thread.
 - Python `canonize_many` canonizes a list of graphs on several threads
   without holding the GIL.
+- `CanonautManager::group_order` and `group_order_factors` (and the same on
+  `SparseCanonautManager`): the exact automorphism group order of the last
+  search, recorded as the stabilizer orbit lengths nauty multiplies into its
+  floating-point group size, so it costs nothing extra.
+- `group::PermutationGroup::element(index)`: random access to the elements
+  in enumeration order, for sampling and lazy iteration.
 
 ### Changed
 
 - Python `CanonResult` converts its list attributes on first access, which
   makes a loop of `canonize` calls 3.3 times as fast on small graphs.
-- `canonaut aut` builds a stabilizer chain only for groups larger than
-  10^10 and is 1.3 times as fast.
+- `canonaut aut` prints the exact group order at every size (40! instead
+  of `8.1591528325e47`), taken from the search instead of a stabilizer
+  chain, and is 1.3 times as fast.
 - `canonaut-enum` is now `canonaut enum`, with the same options. Errors exit
   with status 2.
 - graph6 parsing walks the adjacency bits with a running row and column

@@ -384,6 +384,7 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
 
     stats.group_size1 = 1.0f64;
     stats.group_size2 = 0;
+    options.algorithm_context.group_order_factors.clear();
     stats.number_of_generators = 0;
     stats.number_of_nodes = 0;
     stats.number_of_bad_leaves = 0;
@@ -782,6 +783,9 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         &mut stats_ptr.group_size2,
         same_orbit_count,
     );
+    if same_orbit_count > 1 {
+        context.group_order_factors.push(same_orbit_count);
+    }
 
     if target_cell_size == same_orbit_count && context.uniform_partition_depth == (level + 1) as u32
     {

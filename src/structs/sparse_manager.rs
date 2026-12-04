@@ -166,6 +166,26 @@ impl SparseCanonautManager {
         self
     }
 
+    /// Exact order of the automorphism group found by the last call, or
+    /// `None` if it exceeds `u128::MAX`. Unlike `statistics().group_size1`
+    /// it is exact for every size; it is the product of
+    /// [`group_order_factors`](Self::group_order_factors).
+    pub fn group_order(&self) -> Option<u128> {
+        self.group_order_factors()
+            .iter()
+            .try_fold(1u128, |order, &factor| {
+                order.checked_mul(u128::from(factor))
+            })
+    }
+
+    /// Integers whose product is the exact automorphism group order of the
+    /// last call: the orbit lengths of the successive point stabilizers
+    /// along nauty's first search path. Use them for orders beyond
+    /// `u128` (for example with a big-integer type).
+    pub fn group_order_factors(&self) -> &[u32] {
+        &self.options.algorithm_context.group_order_factors
+    }
+
     /// Group size, orbit count and search statistics of the last call.
     pub fn statistics(&self) -> &Statistics {
         &self.statistics

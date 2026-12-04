@@ -6,7 +6,6 @@ mod enumerate;
 
 use canonaut::generators;
 use canonaut::graph6::{Record, parse_record, write_digraph6, write_graph6, write_sparse6};
-use canonaut::group::PermutationGroup;
 use canonaut::structs::{CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph};
 use canonaut::utilities::words_needed;
 use enumerate::number;
@@ -55,7 +54,7 @@ isomorphic exactly when their canonical forms are equal.
 ";
 
 const AUT_HELP: &str = "Usage: canonaut aut [-gos] [--colors=LIST] [file ...]
-For each input graph write a line with the order of its automorphism group,
+For each input graph write a line with the exact order of its automorphism group,
 its number of vertex orbits and the number of generators found.
   -g, --generators  follow it with the generators, one per line, in cycle
                     notation
@@ -768,7 +767,7 @@ impl Backend {
         let generators = &mut self.generators;
         generators.clear();
         let mut collect = |generator: &[u32]| generators.extend_from_slice(&generator[..n]);
-        let (statistics, orbits) = if self.sparse {
+        let (statistics, orbits, order) = if self.sparse {
             let (graph, directed) = sparse_of(record, &mut self.sparse_input)?;
             let manager = if directed {
                 &mut self.sparse_directed
@@ -776,7 +775,8 @@ impl Backend {
                 &mut self.sparse_manager
             };
             manager.canonize_graph_with_generators(graph, colors, &mut collect);
-            (*manager.statistics(), &manager.orbits()[..n])
+            let order = decimal_product(manager.group_order_factors());
+            (*manager.statistics(), &manager.orbits()[..n], order)
         } else {
             let graph = dense_of(record, &mut self.dense_input)?;
             if let Some(colors) = colors {
@@ -784,34 +784,11 @@ impl Backend {
             }
             self.dense
                 .canonize_graph_with_generators(graph, &mut collect);
-            (*self.dense.statistics(), &self.dense.orbits()[..n])
+            let order = decimal_product(self.dense.group_order_factors());
+            (*self.dense.statistics(), &self.dense.orbits()[..n], order)
         };
         let count = self.generators.len().checked_div(n).unwrap_or(0);
-        // nauty keeps the order as mantissa * 10^exponent and moves factors
-        // of 10^10 into the exponent, so with exponent 0 the mantissa is the
-        // exact order. Only larger groups need a stabilizer chain.
-        let exact = if statistics.group_size2 == 0 {
-            Some(statistics.group_size1 as u128)
-        } else {
-            let generators: Vec<Vec<u32>> = self
-                .generators
-                .chunks_exact(n)
-                .map(<[u32]>::to_vec)
-                .collect();
-            PermutationGroup::from_generators(n, &generators).order()
-        };
-        match exact {
-            Some(order) => write!(out, "order={order}")?,
-            None => {
-                let (mut mantissa, mut exponent) =
-                    (statistics.group_size1, statistics.group_size2 as i64);
-                while mantissa >= 10.0 {
-                    mantissa /= 10.0;
-                    exponent += 1;
-                }
-                write!(out, "order={mantissa:.10}e{exponent}")?
-            }
-        }
+        write!(out, "order={order}")?;
         writeln!(
             out,
             " orbits={} generators={count}",
@@ -1159,4 +1136,29 @@ fn generate(arguments: impl Iterator<Item = String>) -> Result<ExitCode, Error> 
     Form::Dense(&graph).write(format, &mut output)?;
     output.flush()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The product of `factors` in decimal, exact at any size: the search
+/// reports the group order as orbit lengths of successive stabilizers.
+fn decimal_product(factors: &[u32]) -> String {
+    // Little-endian limbs in base 10^9.
+    const BASE: u64 = 1_000_000_000;
+    let mut limbs: Vec<u64> = vec![1];
+    for &factor in factors {
+        let mut carry = 0u64;
+        for limb in &mut limbs {
+            let value = *limb * u64::from(factor) + carry;
+            *limb = value % BASE;
+            carry = value / BASE;
+        }
+        while carry > 0 {
+            limbs.push(carry % BASE);
+            carry /= BASE;
+        }
+    }
+    let mut text = limbs.last().unwrap().to_string();
+    for limb in limbs.iter().rev().skip(1) {
+        text.push_str(&format!("{limb:09}"));
+    }
+    text
 }
