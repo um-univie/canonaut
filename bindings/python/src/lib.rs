@@ -5,8 +5,10 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use canonaut::{
+    edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph},
     enumerate::{EnumerateOptions, GraphEnumerator},
     graph6::{parse_graph6, write_graph6},
+    group::PermutationGroup,
     structs::{BitSetOpsMSB0, CanonautManager, DenseGraph},
     utilities::words_needed,
 };
@@ -100,6 +102,10 @@ struct CanonResult {
     m: usize,
     directed: bool,
     canonical_colors: Option<Vec<u32>>,
+    #[pyo3(get)]
+    /// Colour of each canonical edge, aligned with canonical_edges (only for
+    /// edge-coloured graphs).
+    canonical_edge_colors: Option<Vec<u32>>,
 }
 
 #[pymethods]
@@ -122,6 +128,25 @@ impl CanonResult {
     /// ``canon_a.canonical_bytes() == canon_b.canonical_bytes()``
     /// iff the two graphs are isomorphic.
     fn canonical_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        if let Some(edge_colors) = &self.canonical_edge_colors {
+            // Edge-coloured keys have their own prefix, so they never equal
+            // keys of plain graphs and plain keys stay as they were.
+            let mut buf = Vec::with_capacity(22 + edge_colors.len() * 20 + self.n * 4);
+            buf.extend_from_slice(b"CNE\x01");
+            buf.extend_from_slice(&(self.n as u64).to_be_bytes());
+            buf.push(u8::from(self.directed));
+            buf.push(u8::from(self.canonical_colors.is_some()));
+            buf.extend_from_slice(&(edge_colors.len() as u64).to_be_bytes());
+            for (&(u, v), color) in self.canonical_edges.iter().zip(edge_colors) {
+                buf.extend_from_slice(&(u as u64).to_be_bytes());
+                buf.extend_from_slice(&(v as u64).to_be_bytes());
+                buf.extend_from_slice(&color.to_be_bytes());
+            }
+            for color in self.canonical_colors.iter().flatten() {
+                buf.extend_from_slice(&color.to_be_bytes());
+            }
+            return PyBytes::new(py, &buf);
+        }
         let color_bytes = self.canonical_colors.as_ref().map_or(0, |c| c.len() * 4);
         let mut buf: Vec<u8> = Vec::with_capacity(14 + self.n * self.m * 8 + color_bytes);
         buf.extend_from_slice(b"CNA\x01");
@@ -182,13 +207,25 @@ fn canonize(
     generators: bool,
     colors: Option<Vec<u32>>,
 ) -> PyResult<CanonResult> {
+    canonize_one(n, &edges, directed, generators, colors)
+}
+
+/// The body of `canonize`; needs no GIL, so `canonize_many` can run it on
+/// worker threads.
+fn canonize_one(
+    n: usize,
+    edges: &[(usize, usize)],
+    directed: bool,
+    generators: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<CanonResult> {
     if let Some(colors) = colors.as_ref().filter(|colors| colors.len() != n) {
         return Err(PyValueError::new_err(format!(
             "colors has length {} but n={n}",
             colors.len()
         )));
     }
-    let adj = build_adjacency(n, &edges, directed)?;
+    let adj = build_adjacency(n, edges, directed)?;
 
     let mut mgr = CanonautManager::new(n).with_canonization();
     // Loops require the full automorphism check even on symmetric adjacency.
@@ -233,6 +270,199 @@ fn canonize(
         m,
         directed,
         canonical_colors,
+        canonical_edge_colors: None,
+    })
+}
+
+fn edge_colored_graph(
+    n: usize,
+    edges: &[(usize, usize, u32)],
+    directed: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<EdgeColoredGraph> {
+    if u32::try_from(n).is_err() {
+        return Err(PyValueError::new_err("too many vertices"));
+    }
+    let mut graph = if directed {
+        EdgeColoredGraph::new_directed(n)
+    } else {
+        EdgeColoredGraph::new(n)
+    };
+    for &(u, v, color) in edges {
+        if u >= n || v >= n {
+            return Err(PyValueError::new_err(format!(
+                "edge ({u}, {v}) has a vertex outside 0..{n}"
+            )));
+        }
+        graph.add_edge(u, v, color);
+    }
+    if let Some(colors) = colors {
+        if colors.len() != n {
+            return Err(PyValueError::new_err(format!(
+                "colors has length {} but n={n}",
+                colors.len()
+            )));
+        }
+        graph.set_vertex_colors(colors);
+    }
+    Ok(graph)
+}
+
+/// The smallest vertex of each vertex's orbit under `group`.
+fn orbit_representatives(n: usize, group: &PermutationGroup) -> Vec<u32> {
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    fn find(parent: &mut [u32], mut v: u32) -> u32 {
+        while parent[v as usize] != v {
+            parent[v as usize] = parent[parent[v as usize] as usize];
+            v = parent[v as usize];
+        }
+        v
+    }
+    for generator in group.generators() {
+        for (v, &image) in generator.iter().enumerate() {
+            let (a, b) = (find(&mut parent, v as u32), find(&mut parent, image));
+            parent[a.max(b) as usize] = a.min(b);
+        }
+    }
+    (0..n as u32).map(|v| find(&mut parent, v)).collect()
+}
+
+/// Canonical form of a graph whose edges carry colours.
+///
+/// Uses nauty's layering method: one layer per bit of the number of
+/// distinct edge colours, so only the order of colour values matters for
+/// the labeling and the values themselves are part of the key.
+///
+/// Parameters
+/// ----------
+/// n : int
+/// edges : list[tuple[int, int, int]]
+///     ``(u, v, colour)`` triples. A pair listed twice keeps the last colour;
+///     for undirected graphs ``(u, v)`` and ``(v, u)`` are the same pair.
+/// directed, generators, colors
+///     As for `canonize`.
+///
+/// Returns
+/// -------
+/// CanonResult
+///     ``canonical_edge_colors`` holds the colour of each canonical edge.
+#[pyfunction]
+#[pyo3(signature = (n, edges, *, directed=false, generators=false, colors=None))]
+fn canonize_edge_colored(
+    n: usize,
+    edges: Vec<(usize, usize, u32)>,
+    directed: bool,
+    generators: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<CanonResult> {
+    let graph = edge_colored_graph(n, &edges, directed, colors)?;
+    let mut canonizer = EdgeColoredCanonizer::new();
+    let canonical = canonizer.canonize(&graph);
+    let group = canonizer.automorphism_group(&graph);
+    let orbits = orbit_representatives(n, &group);
+    let mut num_orbits = 0;
+    for (v, &representative) in orbits.iter().enumerate() {
+        num_orbits += u32::from(representative as usize == v);
+    }
+    // |Aut| as mantissa * 10^exponent from the stabilizer chain.
+    let log10: f64 = group
+        .orbit_lengths()
+        .iter()
+        .map(|&length| (length as f64).log10())
+        .sum();
+    let exponent = log10.floor().max(0.0);
+    let (canonical_edges, canonical_edge_colors): (Vec<_>, Vec<_>) = canonical
+        .form
+        .edges()
+        .map(|(u, v, color)| ((u, v), color))
+        .unzip();
+    Ok(CanonResult {
+        labeling: canonical.labeling,
+        orbits,
+        canonical_edges,
+        group_size1: 10f64.powf(log10 - exponent),
+        group_size2: exponent as u32,
+        num_generators: group.generators().len() as u32,
+        num_orbits,
+        generators: if generators {
+            group.generators().to_vec()
+        } else {
+            Vec::new()
+        },
+        canonical_words: Vec::new(),
+        n,
+        m: words_needed(n),
+        directed,
+        canonical_colors: canonical.form.vertex_colors().map(<[u32]>::to_vec),
+        canonical_edge_colors: Some(canonical_edge_colors),
+    })
+}
+
+/// Exact order of the automorphism group of an edge-coloured graph, or
+/// ``None`` above ``2**128 - 1``. Arguments as for `canonize_edge_colored`.
+#[pyfunction]
+#[pyo3(signature = (n, edges, *, directed=false, colors=None))]
+fn automorphism_group_order_edge_colored(
+    n: usize,
+    edges: Vec<(usize, usize, u32)>,
+    directed: bool,
+    colors: Option<Vec<u32>>,
+) -> PyResult<Option<u128>> {
+    let graph = edge_colored_graph(n, &edges, directed, colors)?;
+    Ok(EdgeColoredCanonizer::new()
+        .automorphism_group(&graph)
+        .order())
+}
+
+/// Canonize many graphs on several threads, without holding the GIL.
+///
+/// Parameters
+/// ----------
+/// graphs : list[tuple[int, list[tuple[int, int]]]]
+///     ``(n, edges)`` for each graph.
+/// directed, generators : bool, optional
+///     As for `canonize`, applied to every graph.
+/// threads : int, optional
+///     Worker threads; ``None`` or ``0`` uses one per core.
+///
+/// Returns
+/// -------
+/// list[CanonResult]
+///     In the order of `graphs`, the same as calling `canonize` on each.
+#[pyfunction]
+#[pyo3(signature = (graphs, *, directed=false, generators=false, threads=None))]
+fn canonize_many(
+    py: Python<'_>,
+    graphs: Vec<(usize, Vec<(usize, usize)>)>,
+    directed: bool,
+    generators: bool,
+    threads: Option<usize>,
+) -> PyResult<Vec<CanonResult>> {
+    let threads = match threads {
+        None | Some(0) => std::thread::available_parallelism().map_or(1, usize::from),
+        Some(threads) => threads,
+    }
+    .min(graphs.len().max(1));
+    py.allow_threads(|| {
+        let chunk = graphs.len().div_ceil(threads).max(1);
+        let results: Vec<Vec<PyResult<CanonResult>>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = graphs
+                .chunks(chunk)
+                .map(|graphs| {
+                    scope.spawn(move || {
+                        graphs
+                            .iter()
+                            .map(|(n, edges)| canonize_one(*n, edges, directed, generators, None))
+                            .collect()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("worker thread panicked"))
+                .collect()
+        });
+        results.into_iter().flatten().collect()
     })
 }
 
@@ -616,11 +846,14 @@ fn count_graphs(
 fn _canonaut(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CanonResult>()?;
     m.add_function(wrap_pyfunction!(canonize, m)?)?;
+    m.add_function(wrap_pyfunction!(canonize_many, m)?)?;
     m.add_function(wrap_pyfunction!(are_isomorphic, m)?)?;
     m.add_class::<GraphIter>()?;
     m.add_function(wrap_pyfunction!(enumerate_graphs, m)?)?;
     m.add_function(wrap_pyfunction!(count_graphs, m)?)?;
     m.add_function(wrap_pyfunction!(automorphism_group_order, m)?)?;
+    m.add_function(wrap_pyfunction!(canonize_edge_colored, m)?)?;
+    m.add_function(wrap_pyfunction!(automorphism_group_order_edge_colored, m)?)?;
     m.add_function(wrap_pyfunction!(parse_graph6_lines, m)?)?;
     m.add_function(wrap_pyfunction!(to_graph6, m)?)?;
     Ok(())

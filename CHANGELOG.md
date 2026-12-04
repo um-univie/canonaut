@@ -14,10 +14,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per isomorphism class, with counts), `enum` (graph enumeration) and `gen`
   (the families of the `generators` module). `canon`, `aut`, `iso` and
   `classes` take vertex colors and can use the sparse backend. The canonical
-  forms are byte-identical to nauty's `labelg` and `labelg -S`.
+  forms are byte-identical to nauty's `labelg` and `labelg -S`, except for
+  directed graphs on the sparse backend, which uses nauty's digraph invariant.
+- sparse6 and digraph6: `graph6::parse_sparse6` (into a `SparseGraph`, so
+  large sparse graphs never need an adjacency matrix), `parse_digraph6`,
+  `write_sparse6` and `write_digraph6`, which write the same bytes as nauty.
+  `graph6::RecordReader` and `parse_record` read any mix of the three
+  formats as `graph6::Record`s.
+- `SparseGraph::from_dense` and `DenseGraph::from_sparse`.
+- Edge colors and multigraphs: `edge_colored::EdgeColoredGraph` and
+  `EdgeColoredCanonizer` give canonical forms, automorphism groups and
+  isomorphism tests that preserve edge colors (such as bond orders), using
+  the layering method from nauty's User's Guide. Checked against brute force
+  over all permutations of small graphs. In Python, `canonize`,
+  `automorphism_group_order` and `are_isomorphic` take `edge_colors`, and
+  `networkx` multigraphs use their edge multiplicities as colors instead of
+  being rejected.
+- The command-line tool reads all three formats, writes each graph in the
+  format it was read in unless `--output=FORMAT` is given, and has a
+  `convert` command. Graphs with loops are canonized in digraph mode, as in
+  nauty.
+
+- `-jN` for `canon`, `aut`, `iso` and `classes`: N worker threads, with
+  output identical to one thread. On 2,000,000 graphs on 10 vertices,
+  `canon` runs 4.8 times as fast with 8 threads and 7.7 times with 16;
+  `classes` gains less (3 times), as it forms the classes on one thread.
+- Python `canonize_many` canonizes a list of graphs on several threads
+  without holding the GIL.
 
 ### Changed
 
+- Python `CanonResult` converts its list attributes on first access, which
+  makes a loop of `canonize` calls 3.3 times as fast on small graphs.
+- `canonaut aut` builds a stabilizer chain only for groups larger than
+  10^10 and is 1.3 times as fast.
 - `canonaut-enum` is now `canonaut enum`, with the same options. Errors exit
   with status 2.
 - graph6 parsing walks the adjacency bits with a running row and column

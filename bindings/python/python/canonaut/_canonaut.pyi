@@ -3,11 +3,13 @@
 from typing import Iterator, Optional, Union
 
 Edge = tuple[int, int]
+ColoredEdge = tuple[int, int, int]
 
 class CanonResult:
     labeling: list[int]
     orbits: list[int]
     canonical_edges: list[Edge]
+    canonical_edge_colors: Optional[list[int]]
     group_size1: float
     group_size2: int
     num_generators: int
@@ -27,6 +29,28 @@ def canonize(
     generators: bool = ...,
     colors: Optional[list[int]] = ...,
 ) -> CanonResult: ...
+def canonize_many(
+    graphs: list[tuple[int, list[Edge]]],
+    *,
+    directed: bool = ...,
+    generators: bool = ...,
+    threads: Optional[int] = ...,
+) -> list[CanonResult]: ...
+def canonize_edge_colored(
+    n: int,
+    edges: list[ColoredEdge],
+    *,
+    directed: bool = ...,
+    generators: bool = ...,
+    colors: Optional[list[int]] = ...,
+) -> CanonResult: ...
+def automorphism_group_order_edge_colored(
+    n: int,
+    edges: list[ColoredEdge],
+    *,
+    directed: bool = ...,
+    colors: Optional[list[int]] = ...,
+) -> Optional[int]: ...
 def are_isomorphic(
     n1: int, edges1: list[Edge], n2: int, edges2: list[Edge], *, directed: bool = ...
 ) -> bool: ...

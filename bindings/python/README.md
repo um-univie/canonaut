@@ -75,6 +75,20 @@ canonaut.automorphism_group_order(nx.petersen_graph())  # 120
 `enumerate_graphs` runs ahead on a background thread without holding the
 GIL; breaking out of the loop stops it. The package ships type stubs (`py.typed`).
 
+### Many graphs at once
+
+```python
+results = canonaut.canonize_many(graphs, threads=8)   # list[CanonResult]
+unique = {r.canonical_bytes() for r in results}
+```
+
+`canonize_many` translates the graphs on the calling thread, then canonizes
+them in Rust on several threads without holding the GIL. The results are the
+same as calling `canonize` on each graph. `nodes=` takes one node list (or
+`None`) per graph. Vertex colors, edge colors and multigraphs need
+`canonize`. On small graphs the Python-side translation takes most of the
+time, so the gain grows with the size of the graphs.
+
 ### Isolated vertices
 
 `nodes=` includes vertices with no edges at all:
@@ -92,10 +106,25 @@ canonaut.canonize(edges, directed=True)
 Detected automatically for graph-like objects exposing `.is_directed()` (e.g.
 `networkx.DiGraph`).
 
-`networkx.MultiGraph` and `MultiDiGraph` are rejected because parallel edges
-cannot be represented. Convert explicitly to `nx.Graph` or `nx.DiGraph` if
-discarding edge multiplicities is intended. Duplicate pairs in a simple-graph
-edge list still denote a single edge.
+### Edge colors and multigraphs
+
+```python
+# Acetaldehyde's heavy atoms: a single C-C bond and a double C=O bond.
+canonaut.canonize(
+    [("C1", "C2"), ("C2", "O")],
+    colors={"C1": "C", "C2": "C", "O": "O"},
+    edge_colors={("C1", "C2"): 1, ("C2", "O"): 2},
+)
+```
+
+`edge_colors` is a dict `{(u, v): color}` or a list aligned with the edges.
+Automorphisms and isomorphisms preserve edge colors, and
+`canonical_edge_colors` gives the color of each canonical edge. A
+`networkx.MultiGraph` or `MultiDiGraph` uses each edge's multiplicity as its
+color. Edge colors use nauty's layering method on the sparse backend, so the
+canonical form of an edge-colored graph differs from that of the plain graph
+even when all edges have one color. Duplicate pairs in a plain edge list
+still denote a single edge.
 
 ### Fixed vertex colors and canonical keys
 
@@ -132,3 +161,7 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 | `num_orbits`, `num_generators` | `int` | |
 | `generators` | `list[dict]` | Automorphism generators as `{node: image_node}` maps (only when `generators=True`) |
 | `.canonical_bytes()` | `bytes` | Hashable canonical key |
+| `canonical_edge_colors` | `list` or `None` | Color of each canonical edge, for edge-colored graphs and multigraphs |
+
+The list attributes are converted on first access and then cached, so a
+result used only for `canonical_bytes()` costs little.

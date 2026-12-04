@@ -8,9 +8,11 @@ Node = Hashable
 GraphLike = Any  # anything with .edges() and .nodes(), e.g. networkx.Graph
 Edges = Union[Iterable[tuple[Node, Node]], GraphLike]
 Colors = Union[Mapping[Node, Any], Sequence[Any]]
+EdgeColors = Union[Mapping[tuple[Node, Node], Any], Sequence[Any]]
 
 __all__ = [
     "canonize",
+    "canonize_many",
     "are_isomorphic",
     "automorphism_group_order",
     "enumerate_graphs",
@@ -25,6 +27,7 @@ class CanonResult:
     labeling: list[Node]
     orbits: list[list[Node]]
     canonical_edges: list[tuple[int, int]]
+    canonical_edge_colors: Optional[list[Any]]
     group_size1: float
     group_size2: int
     num_generators: int
@@ -37,9 +40,18 @@ def canonize(
     *,
     nodes: Optional[Iterable[Node]] = ...,
     colors: Optional[Colors] = ...,
+    edge_colors: Optional[EdgeColors] = ...,
     directed: bool = ...,
     generators: bool = ...,
 ) -> CanonResult: ...
+def canonize_many(
+    graphs: Iterable[Edges],
+    *,
+    nodes: Optional[Sequence[Optional[Iterable[Node]]]] = ...,
+    directed: bool = ...,
+    generators: bool = ...,
+    threads: Optional[int] = ...,
+) -> list[CanonResult]: ...
 def are_isomorphic(
     edges1: Edges,
     edges2: Edges,
@@ -47,12 +59,15 @@ def are_isomorphic(
     nodes1: Optional[Iterable[Node]] = ...,
     nodes2: Optional[Iterable[Node]] = ...,
     directed: bool = ...,
+    edge_colors1: Optional[EdgeColors] = ...,
+    edge_colors2: Optional[EdgeColors] = ...,
 ) -> bool: ...
 def automorphism_group_order(
     edges: Edges,
     *,
     nodes: Optional[Iterable[Node]] = ...,
     colors: Optional[Colors] = ...,
+    edge_colors: Optional[EdgeColors] = ...,
     directed: bool = ...,
 ) -> Optional[int]: ...
 def enumerate_graphs(
