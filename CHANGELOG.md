@@ -71,6 +71,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`edge_colors="weight"` uses its entries), read in Rust without a Python
   object per edge (raw `index_edge_array`); colors may be NumPy arrays.
   Neither library is a dependency.
+- Python `canonize_hypergraph` canonizes hypergraphs through their incidence
+  graphs, with vertex and hyperedge colors and repeated hyperedges, and
+  returns a `HypergraphResult` with the canonical hyperedges, vertex and
+  hyperedge orbits, the exact group order on the vertices, generators and
+  the automorphism group. Results compare equal exactly when the
+  hypergraphs are isomorphic.
+- Python `CanonResult.edge_orbits` and `num_edge_orbits`: the orbits of the
+  automorphism group on the edges, computed in Rust from the generators
+  carried over to the canonical form (raw `CanonResult.edge_orbits()`), so
+  they also work on pickled results. Only edges at vertices a generator
+  moves are visited: 0.1 s for 30,000 edges and 1,277 generators.
 - Python `CanonResult` and `AutomorphismGroup` (and raw `CanonResult`,
   `PermutationGroup` and `IndexedEdges`) can be pickled, for
   `multiprocessing` and caches. Damaged result state raises `ValueError`.

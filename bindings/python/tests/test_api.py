@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 import canonaut
-from canonaut import _graph, _group
+from canonaut import _graph, _group, _hypergraph
 
 
 def _networkx_or_skip(test):
@@ -795,6 +795,162 @@ class TestArrays(unittest.TestCase):
             canonaut.canonize(matrix, edge_colors=[1, 2])
 
 
+class TestEdgeOrbits(unittest.TestCase):
+    def test_matches_brute_force(self):
+        rng = random.Random(18)
+        for trial in range(300):
+            n = rng.randrange(1, 7)
+            directed = trial % 3 == 0
+            edges = random_graph(rng, n, rng.choice([0.3, 0.6]), directed, loops=trial % 4 == 0)
+            colors = [rng.randrange(2) for _ in range(n)] if trial % 2 else None
+            edge_colors = [rng.randrange(2) for _ in edges] if trial % 5 == 1 else None
+            automorphisms = brute_automorphisms(n, edges, directed, colors, edge_colors)
+            arcs = sorted(edge_set(edges, directed))
+            normal = lambda u, v: (u, v) if directed or u <= v else (v, u)
+            expected = {
+                frozenset(normal(p[u], p[v]) for p in automorphisms) for u, v in arcs
+            }
+            for backend in ("dense", "sparse") if edge_colors is None else ("auto",):
+                r = canonaut.canonize(
+                    edges,
+                    nodes=range(n),
+                    colors=colors,
+                    edge_colors=edge_colors,
+                    directed=directed,
+                    backend=backend,
+                )
+                got = {frozenset(normal(u, v) for u, v in orbit) for orbit in r.edge_orbits}
+                self.assertEqual(got, expected)
+                self.assertEqual(sum(map(len, r.edge_orbits)), len(arcs))
+                self.assertEqual(r.num_edge_orbits, len(expected))
+
+    def test_labels_large_graphs_and_pickling(self):
+        petersen = [(i, (i + 1) % 5) for i in range(5)] + [
+            (5 + i, 5 + (i + 2) % 5) for i in range(5)
+        ] + [(i, i + 5) for i in range(5)]
+        named = [(f"v{u}", f"v{v}") for u, v in petersen]
+        r = canonaut.canonize(named)
+        self.assertEqual(r.num_edge_orbits, 1)
+        self.assertEqual(sorted(map(sorted, r.edge_orbits[0])), sorted(map(sorted, named)))
+        path = canonaut.canonize([(i, i + 1) for i in range(199)])  # sparse
+        self.assertEqual(path.backend, "sparse")
+        self.assertEqual(path.num_edge_orbits, 100)
+        copy = pickle.loads(pickle.dumps(r))
+        self.assertEqual(copy.edge_orbits, r.edge_orbits)
+        self.assertEqual(canonaut.canonize([], nodes=range(3)).edge_orbits, [])
+
+
+def brute_hypergraph_automorphisms(n, members, colors, edge_colors):
+    def multiset(p):
+        return sorted(
+            (tuple(sorted(p[v] for v in edge)), repr(c))
+            for edge, c in zip(members, edge_colors or [None] * len(members))
+        )
+    target = multiset(range(n))
+    return [
+        p
+        for p in itertools.permutations(range(n))
+        if (colors is None or all(colors[p[v]] == colors[v] for v in range(n)))
+        and multiset(p) == target
+    ]
+
+
+class TestHypergraphs(unittest.TestCase):
+    def random_hypergraph(self, rng, n):
+        members = [
+            frozenset(rng.sample(range(n), rng.randrange(0, n + 1)))
+            for _ in range(rng.randrange(0, 6))
+        ]
+        if members and rng.random() < 0.4:
+            members.append(rng.choice(members))
+        return members
+
+    def test_matches_brute_force(self):
+        rng = random.Random(19)
+        for trial in range(250):
+            n = rng.randrange(1, 6)
+            members = self.random_hypergraph(rng, n)
+            colors = [rng.randrange(2) for _ in range(n)] if trial % 2 else None
+            edge_colors = [rng.randrange(2) for _ in members] if trial % 3 == 1 else None
+            automorphisms = brute_hypergraph_automorphisms(n, members, colors, edge_colors)
+            r = canonaut.canonize_hypergraph(
+                members, nodes=range(n), colors=colors, edge_colors=edge_colors
+            )
+            self.assertEqual(r.group_order, len(automorphisms))
+            self.assertEqual(r.automorphism_group().order, len(automorphisms))
+            orbit = {frozenset(p[v] for p in automorphisms) for v in range(n)}
+            self.assertEqual({frozenset(o) for o in r.orbits}, orbit)
+            # Hyperedge k and l share an orbit when some automorphism maps
+            # k's vertex set (and color) onto l's.
+            colored = list(zip(members, edge_colors or [None] * len(members)))
+            expected = {
+                frozenset(
+                    l
+                    for l, (other, c) in enumerate(colored)
+                    for p in automorphisms
+                    if c == colored[k][1] and frozenset(p[v] for v in colored[k][0]) == other
+                )
+                for k in range(len(members))
+            }
+            self.assertEqual({frozenset(o) for o in r.edge_orbits}, expected)
+            for generator in r.generators:
+                self.assertIn(tuple(generator[v] for v in range(n)), automorphisms)
+            # Relabeling vertices and shuffling hyperedges keeps the form.
+            perm = list(range(n))
+            rng.shuffle(perm)
+            order = list(range(len(members)))
+            rng.shuffle(order)
+            moved_colors = None
+            if colors is not None:
+                moved_colors = [None] * n
+                for v in range(n):
+                    moved_colors[perm[v]] = colors[v]
+            moved = canonaut.canonize_hypergraph(
+                [{perm[v] for v in members[k]} for k in order],
+                nodes=range(n),
+                colors=moved_colors,
+                edge_colors=None if edge_colors is None else [edge_colors[k] for k in order],
+            )
+            self.assertEqual(moved, r)
+            self.assertEqual(moved.canonical_hyperedges, r.canonical_hyperedges)
+            self.assertEqual(moved.canonical_edge_colors, r.canonical_edge_colors)
+
+    def test_equality_means_isomorphism(self):
+        rng = random.Random(20)
+        graphs = [(4, self.random_hypergraph(rng, 4)) for _ in range(150)]
+        results = [canonaut.canonize_hypergraph(m, nodes=range(n)) for n, m in graphs]
+        for (n, a), ra in zip(graphs[:40], results[:40]):
+            for (_, b), rb in zip(graphs, results):
+                iso = any(
+                    sorted(tuple(sorted(p[v] for v in e)) for e in a)
+                    == sorted(tuple(sorted(e)) for e in b)
+                    for p in itertools.permutations(range(4))
+                )
+                self.assertEqual(ra == rb, iso)
+
+    def test_api(self):
+        r = canonaut.canonize_hypergraph(
+            {"x": ["a", "b", "c"], "y": ["c", "d"], "z": ["d", "a"]},
+            colors={"a": 1},
+            edge_colors={"x": "big"},
+        )
+        self.assertEqual(sorted(r.labeling), ["a", "b", "c", "d"])
+        self.assertEqual(sorted(r.edge_labeling), ["x", "y", "z"])
+        self.assertEqual(r.canonical_edge_colors.count("big"), 1)
+        self.assertEqual(r.positions[r.labeling[0]], 0)
+        copy = pickle.loads(pickle.dumps(r))
+        self.assertEqual(copy, r)
+        self.assertEqual(copy.edge_orbits, r.edge_orbits)
+        self.assertEqual(len(r.canonical_hash()), 64)
+        empty = canonaut.canonize_hypergraph([])
+        self.assertEqual((empty.group_order, empty.canonical_hyperedges), (1, []))
+        with self.assertRaisesRegex(ValueError, "edge_colors"):
+            canonaut.canonize_hypergraph([[0, 1]], edge_colors=[1, 2])
+        big = canonaut.canonize_hypergraph([(i, i + 1, i + 2) for i in range(300)])
+        self.assertEqual(big.backend, "sparse")
+        self.assertEqual(big.group_order, 2)
+
+
 class TestIndexing(unittest.TestCase):
     """Node labels are numbered in Rust; the numbering must match the pure
     Python definition (dict.fromkeys over nodes, then edge endpoints)."""
@@ -878,7 +1034,7 @@ class TestIndexing(unittest.TestCase):
 
 class TestDocstrings(unittest.TestCase):
     def test_module_examples(self):
-        for module in (_graph, _group):
+        for module in (_graph, _group, _hypergraph):
             failed, attempted = doctest.testmod(module, extraglobs={"canonaut": canonaut})
             self.assertEqual(failed, 0, module.__name__)
             self.assertGreater(attempted, 0)
