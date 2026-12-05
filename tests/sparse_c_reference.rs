@@ -244,9 +244,10 @@ fn symmetric_families_distance_prepass_and_loops() {
         ] {
             compare(&from_dense(&dense, n), false, None, &mut manager);
         }
-        // A loop must enable digraph mode for correct automorphism checks.
+        // A loop must enable digraph mode for correct automorphism checks,
+        // without the digraph invariant (as in labelg -S).
         let graph = SparseGraph::from_edges(5, &[(0, 0), (0, 1), (1, 2), (2, 3), (3, 4)]);
-        compare(&graph, true, None, &mut manager);
+        compare(&graph, false, None, &mut manager);
     }
 }
 
@@ -287,6 +288,13 @@ fn larger_sparse_families_match_sparse_c_reference() {
                 compare(&graph, false, None, &mut manager);
                 let colors: Vec<_> = (0..n as u32).map(|v| (v * 13 + trial) % 4).collect();
                 compare(&graph, false, Some(&colors), &mut manager);
+                // The same graph with a few loops: digraph mode without the
+                // digraph invariant.
+                let mut looped = pairs.clone();
+                looped.extend((0..n).filter(|v| v % 37 == trial as usize).map(|v| (v, v)));
+                let looped = SparseGraph::from_edges(n, &looped);
+                compare(&looped, false, None, &mut manager);
+                compare(&looped, false, Some(&colors), &mut manager);
                 // Random arcs, a few of them loops.
                 let mut arcs = std::collections::BTreeSet::new();
                 while arcs.len() < n * degree / 2 {

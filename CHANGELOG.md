@@ -60,6 +60,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - graph6 parsing walks the adjacency bits with a running row and column
   instead of dividing for each bit, which shortens `canon` runs on files of
   small graphs.
+- The sparse backend no longer applies nauty's digraph invariant to
+  undirected graphs with loops, as `labelg -S` does not. On a symmetric
+  graph the invariant is constant on every cell of the refined partition,
+  so canonical forms are unchanged; a random 50,000-vertex graph with three
+  loops now takes 0.21 s instead of 6.3 s (C `labelg -S`: 0.54 s).
 
 ## [1.2.0] - 2026-12-03
 

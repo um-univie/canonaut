@@ -85,6 +85,9 @@ void c_nauty_sparse_reference(
     opts.getcanon = TRUE;
     opts.digraph = directed;
     opts.defaultptn = !colored;
+    /* Loops need digraph mode but, as in labelg -S, no invariant. */
+    for (int v = 0; v < n && !opts.digraph; ++v)
+        if (ISELEMENT(GRAPHROW(g, v, m), v)) opts.digraph = TRUE;
     if (directed) {
         opts.invarproc = adjacencies_sg;
         opts.maxinvarlevel = 999;
