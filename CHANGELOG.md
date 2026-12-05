@@ -40,18 +40,70 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `canon` runs 4.8 times as fast with 8 threads and 7.7 times with 16;
   `classes` gains less (3 times), as it forms the classes on one thread.
 - Python `canonize_many` canonizes a list of graphs on several threads
-  without holding the GIL.
+  without holding the GIL, with per-graph vertex and edge colors.
+- Python API additions:
+  - `Graph`, an immutable graph on `0..n-1` that keeps isolated vertices
+    and colors, and works anywhere a networkx graph does.
+  - `read_graphs` and `write_graphs` read and write graph6, sparse6 and
+    digraph6 files lazily; `decode` and `encode` handle single records.
+  - `isomorphism` returns a node mapping between two isomorphic graphs.
+    `are_isomorphic` takes vertex colors (`colors1`, `colors2`).
+  - `isomorphism_classes` and `unique` group a list of graphs by
+    isomorphism, on several threads.
+  - `automorphism_group` returns an `AutomorphismGroup` with the exact
+    order, orbits, generators, membership tests, indexing, lazy iteration
+    and uniform random elements.
+  - `CanonResult` gains `group_order` (exact), `canonical_graph`,
+    `positions`, `automorphism_group()` and `canonical_hash()`, and results
+    compare and hash equal exactly when their graphs are isomorphic.
+  - `colors` and `edge_colors` accept a networkx attribute name, such as
+    `colors="element", edge_colors="order"`.
+  - `enumerate_graphs(..., as_graph=True)` yields `Graph`s, which keep
+    isolated vertices.
 - `CanonautManager::group_order` and `group_order_factors` (and the same on
   `SparseCanonautManager`): the exact automorphism group order of the last
   search, recorded as the stabilizer orbit lengths nauty multiplies into its
   floating-point group size, so it costs nothing extra.
 - `group::PermutationGroup::element(index)`: random access to the elements
   in enumeration order, for sampling and lazy iteration.
+- Python functions take an integer NumPy array of shape `(m, 2)` as an edge
+  list and a SciPy sparse matrix as an adjacency matrix
+  (`edge_colors="weight"` uses its entries), read in Rust without a Python
+  object per edge (raw `index_edge_array`); colors may be NumPy arrays.
+  Neither library is a dependency.
+- Python `CanonResult` and `AutomorphismGroup` (and raw `CanonResult`,
+  `PermutationGroup` and `IndexedEdges`) can be pickled, for
+  `multiprocessing` and caches. Damaged result state raises `ValueError`.
 
 ### Changed
 
 - Python `CanonResult` converts its list attributes on first access, which
   makes a loop of `canonize` calls 3.3 times as fast on small graphs.
+- Python `canonize` and `canonize_many` take `backend="auto"`, the new
+  default: graphs with at least 64 vertices and an average degree below
+  `0.6 * sqrt(n)` go to the sparse backend, which is up to 700 times as
+  fast there (a 4096-vertex cycle: 1.4 ms instead of 1 s). The choice
+  depends only on the vertex and edge counts, so isomorphic graphs still
+  compare equal, but `canonical_bytes` and `canonical_hash` of such graphs
+  differ from 1.2.0; `backend="dense"` reproduces the 1.2.0 forms.
+  `CanonResult.backend` names the backend that ran. Raw `are_isomorphic`,
+  `automorphism_group` and `automorphism_group_order` use the same choice,
+  and `automorphism_group_order` takes the order from the search instead
+  of a stabilizer chain.
+- Python functions number node labels in Rust (new raw `index_edges`, and
+  `index_adjacency` for networkx graphs, which skips networkx's edge
+  views); the raw functions take the resulting `IndexedEdges` without
+  converting again. The Python time on top of the raw call drops from
+  2.5 to 1.0 µs per 9-vertex graph and from 12.6 to 2.6 µs per 60-vertex
+  graph; `canonize_many` on 60-vertex graphs is 3 times as fast, and
+  `canonize` on networkx graphs 1.6 to 2.5 times.
+- Python `canonize` always collects automorphism generators; the
+  `generators` argument is accepted and ignored.
+- Python `automorphism_group_order`, and the raw `automorphism_group_order`
+  and `automorphism_group_order_edge_colored`, are exact for every group
+  instead of returning `None` above `2**128 - 1`.
+- The raw Python `canonize_many` takes `(n, edges, directed, colors,
+  edge_colors)` tuples.
 - `canonaut aut` prints the exact group order at every size (40! instead
   of `8.1591528325e47`), taken from the search instead of a stabilizer
   chain, and is 1.3 times as fast.

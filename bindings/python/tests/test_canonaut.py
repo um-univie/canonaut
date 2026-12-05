@@ -327,11 +327,14 @@ class TestCanonizeMany(unittest.TestCase):
         self.assertNotEqual(a.canonical_bytes(), b.canonical_bytes())
         self.assertEqual(canonaut.canonize_many([]), [])
         with self.assertRaises(ValueError):
-            canonaut.raw.canonize_many([(2, [(0, 5)])])
+            canonaut.raw.canonize_many([(2, [(0, 5)], False, None, None)])
         with self.assertRaisesRegex(ValueError, "nodes has length"):
             canonaut.canonize_many([[(0, 1)]], nodes=[None, None])
         nx = _import_networkx_or_skip(self)
-        with self.assertRaisesRegex(ValueError, "multigraphs"):
-            canonaut.canonize_many([nx.MultiGraph([(0, 1), (0, 1)])])
-        with self.assertRaisesRegex(ValueError, "all graphs directed"):
-            canonaut.canonize_many([nx.DiGraph([(0, 1)]), nx.Graph([(0, 1)])])
+        # Multigraphs and a mix of directed and undirected graphs give the
+        # same results as canonize.
+        graphs = [nx.MultiGraph([(0, 1), (0, 1)]), nx.DiGraph([(0, 1)]), nx.Graph([(0, 1)])]
+        self.assertEqual(
+            [r.canonical_bytes() for r in canonaut.canonize_many(graphs)],
+            [canonaut.canonize(g).canonical_bytes() for g in graphs],
+        )

@@ -2,6 +2,7 @@
 
 import doctest
 import itertools
+import math
 import unittest
 
 import canonaut
@@ -145,8 +146,15 @@ class TestGroupOrder(unittest.TestCase):
             order = canonaut.automorphism_group_order(edges, nodes=range(7))
             self.assertAlmostEqual(order, r.group_size1 * 10**r.group_size2)
 
-    def test_too_large_is_none(self):
-        self.assertIsNone(canonaut.automorphism_group_order([], nodes=range(40)))
+    def test_beyond_128_bits_is_exact(self):
+        self.assertEqual(
+            canonaut.automorphism_group_order([], nodes=range(40)), math.factorial(40)
+        )
+        self.assertEqual(canonaut.raw.automorphism_group_order(40, []), math.factorial(40))
+        self.assertEqual(
+            canonaut.raw.automorphism_group_order_edge_colored(40, []), math.factorial(40)
+        )
+        self.assertEqual(canonaut.raw.automorphism_group_order(0, []), 1)
 
 
 class TestDocstrings(unittest.TestCase):
