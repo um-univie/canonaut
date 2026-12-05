@@ -264,6 +264,43 @@ impl SparseGraph {
         graph
     }
 
+    /// The adjacency lists of a dense graph: row `v` of `graph` becomes the
+    /// sorted neighbor list of `v`. Arcs of a directed graph become out-arcs;
+    /// use a manager with `with_digraph()` for those. Vertex colors are not
+    /// copied.
+    ///
+    /// ```
+    /// use canonaut::structs::{DenseGraph, SparseGraph};
+    /// let mut dense = DenseGraph::new(3);
+    /// dense.add_edge(0, 2);
+    /// let sparse = SparseGraph::from_dense(&dense);
+    /// assert_eq!(sparse.neighbors(0), [2]);
+    /// assert_eq!(sparse.neighbors(2), [0]);
+    /// ```
+    pub fn from_dense(graph: &DenseGraph) -> Self {
+        let n = graph.number_of_vertices();
+        let words = graph.words_per_vertex as usize;
+        let mut sparse = Self::new(n);
+        for v in 0..n {
+            sparse.edge_indices[v] = sparse.adjacency_list.len();
+            for (index, &word) in graph.adjacency[v * words..(v + 1) * words]
+                .iter()
+                .enumerate()
+            {
+                let mut word = word;
+                while word != 0 {
+                    let offset = word.leading_zeros() as usize;
+                    sparse.adjacency_list.push((index * W + offset) as u32);
+                    word &= !(1usize << (WMASK - offset));
+                }
+            }
+            sparse.vertex_out_degrees[v] =
+                (sparse.adjacency_list.len() - sparse.edge_indices[v]) as u32;
+        }
+        sparse.number_of_directed_edges = sparse.adjacency_list.len();
+        sparse
+    }
+
     /// Borrows one neighbor list. Panics on an invalid vertex or CSR row.
     pub fn neighbors(&self, vertex: usize) -> &[u32] {
         assert!(
@@ -370,6 +407,32 @@ impl DenseGraph {
             directed,
             colors: None,
         }
+    }
+
+    /// A dense copy of a sparse graph. With `directed`, each list entry
+    /// `w` of vertex `v` becomes the arc `v → w`; otherwise it becomes the
+    /// edge `{v, w}`, so an asymmetric list is made symmetric.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a neighbor list lies outside `adjacency_list` or holds a
+    /// vertex outside `0..number_of_vertices`.
+    pub fn from_sparse(graph: &SparseGraph, directed: bool) -> Self {
+        let n = graph.number_of_vertices as usize;
+        let mut dense = Self::new_with_directedness(n, directed);
+        let words = dense.words_per_vertex;
+        for v in 0..n {
+            for &w in graph.neighbors(v) {
+                let w = w as usize;
+                assert!(w < n, "sparse neighbor is outside the vertex range");
+                if directed {
+                    add_one_arc(&mut dense.adjacency, v, w, words);
+                } else {
+                    add_one_edge(&mut dense.adjacency, v, w, words);
+                }
+            }
+        }
+        dense
     }
 
     /// True if this graph was constructed via [`new_directed`](Self::new_directed).

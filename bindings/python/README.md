@@ -22,8 +22,8 @@ import canonaut
 # Canonize a 4-cycle with arbitrary node labels
 r = canonaut.canonize([("a","b"), ("b","c"), ("c","d"), ("d","a")])
 print(r.num_orbits)          # 1  (vertex-transitive)
-print(r.group_size1, r.group_size2)  # |Aut| ~= group_size1 * 10**group_size2
-print(r.canonical_edges)     # edges of the canonical form (0..n-1 index space)
+print(r.group_order)         # 8, exact
+print(r.canonical_graph)     # the canonical form, as a Graph on 0..n-1
 
 # Vertex colors (partition): vertices with different colors are never mapped
 # onto each other by any automorphism, and the canonical form respects it.
@@ -34,7 +34,7 @@ r = canonaut.canonize(
 print(r.num_orbits)          # 4 (colors broke the path's end-to-end symmetry)
 
 # Automorphism generators, as {node: image_node} maps
-r = canonaut.canonize([("a","b"),("b","c"),("c","d"),("d","a")], generators=True)
+r = canonaut.canonize([("a","b"),("b","c"),("c","d"),("d","a")])
 print(r.generators)
 
 # Orbits, grouped by original node label
@@ -46,13 +46,68 @@ canonaut.are_isomorphic(
     [(1,2),(2,3),(3,4),(4,1)],
 )  # True
 
-# Hashable canonical key: equal if and only if the graphs are isomorphic
-key = r.canonical_bytes()
+# Results compare equal exactly when the graphs are isomorphic
+canonaut.canonize([(0, 1), (1, 2)]) == canonaut.canonize([("x", "y"), ("y", "z")])  # True
+key = r.canonical_bytes()     # the same comparison as a bytes key
+r.canonical_hash()            # SHA-256 hex digest of it, for databases
 
 # networkx graphs work directly (duck-typed, no hard dependency)
 import networkx as nx
 r = canonaut.canonize(nx.petersen_graph())
 ```
+
+### Isomorphisms and classes
+
+```python
+canonaut.isomorphism([("a","b"), ("b","c")], [(1, 2), (0, 1)])
+# {'a': 0, 'b': 1, 'c': 2} (or the reverse): maps edges onto edges
+
+classes = canonaut.isomorphism_classes(graphs, threads=8)  # lists of graphs
+reps = canonaut.unique(graphs)                             # first of each class
+```
+
+`isomorphism` returns `None` when the graphs are not isomorphic. Both it and
+`are_isomorphic` take `colors1`/`colors2` and `edge_colors1`/`edge_colors2`.
+
+### Automorphism groups
+
+```python
+group = canonaut.automorphism_group(nx.petersen_graph())
+group.order                 # 120, exact for any size
+group.orbits                # [[0, 1, ..., 9]]
+group.generators            # [{node: image}, ...]
+{v: (v + 1) % 5 if v < 5 else 5 + (v - 4) % 5 for v in range(10)} in group  # True
+group[0]                    # the identity; indexing never lists the group
+group.random()              # a uniformly random automorphism
+for automorphism in group:  # lazily, one {node: image} dict at a time
+    ...
+```
+
+The group is a stabilizer chain, so its order, membership tests, indexing
+and random elements are cheap even for groups far too large to list (such
+as the 40! automorphisms of 40 isolated vertices). `canonize(...)` results
+give the same group with `.automorphism_group()`.
+
+### Graphs and files
+
+```python
+g = canonaut.Graph(5, [(0, 1), (1, 2)])         # keeps the isolated 3 and 4
+canonaut.canonize(g)
+
+for g in canonaut.read_graphs("graphs.g6"):     # read lazily; path, bytes or file
+    ...
+canonaut.write_graphs(unique, "classes.s6", format="sparse6")
+canonaut.decode(":Bf")                          # Graph(3, [(0, 1)])
+canonaut.encode(nx.petersen_graph())            # b'IheA@GUAo\n'
+```
+
+`read_graphs` detects graph6, sparse6 and digraph6 per line and yields
+`Graph`s (directed for digraph6). `encode` and `write_graphs` default to
+digraph6 for directed graphs, sparse6 for graphs with loops, and graph6
+otherwise. A `Graph` can carry `colors` and `edge_colors`, which are used
+unless a call passes its own; `g.to_networkx()` converts it.
+`CanonResult.canonical_graph` is a `Graph`, and canonizing it gives the same
+result again.
 
 ### Generating graphs, graph6 and group orders
 
@@ -63,17 +118,56 @@ for edges in canonaut.enumerate_graphs(7, connected=True, max_degree=3):
 canonaut.count_graphs(10)                         # (12005168, [counts per edge count])
 canonaut.count_graphs(10, triangle_free=True)[0]  # 12172; also square_free, bipartite
 
-# graph6 I/O
-canonaut.to_graph6([("a","b"), ("b","c"), ("c","a")])   # b'Bw\n'
-canonaut.from_graph6(open("graphs.g6", "rb").read())     # [(n, edges), ...]
 list(canonaut.enumerate_graphs(4, graph6=True))          # 11 records, e.g. b'C?'
+list(canonaut.enumerate_graphs(4, as_graph=True))        # 11 Graphs
 
-# Exact automorphism group order (Python int; None beyond 2**128 - 1)
+# Exact automorphism group order, as a Python int
 canonaut.automorphism_group_order(nx.petersen_graph())  # 120
 ```
 
 `enumerate_graphs` runs ahead on a background thread without holding the
-GIL; breaking out of the loop stops it. The package ships type stubs (`py.typed`).
+GIL; breaking out of the loop stops it. Its edge lists leave out isolated
+vertices; `as_graph=True` yields `Graph`s, which keep them. The package
+ships type stubs (`py.typed`).
+
+### Many graphs at once
+
+```python
+results = canonaut.canonize_many(graphs, threads=8)   # list[CanonResult]
+unique = {r.canonical_bytes() for r in results}
+```
+
+`canonize_many` translates the graphs on the calling thread, then canonizes
+them in Rust on several threads without holding the GIL. The results are the
+same as calling `canonize` on each graph. `nodes=`, `colors=` and
+`edge_colors=` take one value (or `None`) per graph; `colors` and
+`edge_colors` can also be one attribute name for all graphs. On small graphs
+the Python-side translation takes most of the time, so the gain grows with
+the size of the graphs.
+
+### NumPy and SciPy
+
+An integer NumPy array of shape `(m, 2)` is an edge list, and a SciPy sparse
+matrix or array is an adjacency matrix with an edge for every nonzero entry.
+Both are read in Rust from their raw data, with no Python object per edge,
+which makes `canonize_many` on 60-vertex graphs about 1.6 times as fast as
+with lists of tuples. Neither library is a dependency.
+
+```python
+import numpy as np, scipy.sparse as sp
+
+canonaut.canonize(np.array([[0, 1], [1, 2], [2, 0]])).group_order    # 6
+
+bonds = sp.csr_array(np.array([[0, 2, 0], [2, 0, 1], [0, 1, 0]]))
+r = canonaut.canonize(bonds, nodes=["C1", "C2", "O"], edge_colors="weight")
+r.canonical_edge_colors                                              # [2, 1]
+```
+
+Array nodes keep edge-list semantics: the integers are node labels, numbered
+in order of first appearance. A matrix has the vertices `0..n-1`, or the
+labels given as `nodes`, one per row. For an undirected graph give a
+symmetric matrix (or one triangle); `edge_colors="weight"` uses the entries
+as edge colors. Vertex and edge colors may also be NumPy arrays.
 
 ### Isolated vertices
 
@@ -92,10 +186,47 @@ canonaut.canonize(edges, directed=True)
 Detected automatically for graph-like objects exposing `.is_directed()` (e.g.
 `networkx.DiGraph`).
 
-`networkx.MultiGraph` and `MultiDiGraph` are rejected because parallel edges
-cannot be represented. Convert explicitly to `nx.Graph` or `nx.DiGraph` if
-discarding edge multiplicities is intended. Duplicate pairs in a simple-graph
-edge list still denote a single edge.
+### Edge colors and multigraphs
+
+```python
+# Acetaldehyde's heavy atoms: a single C-C bond and a double C=O bond.
+canonaut.canonize(
+    [("C1", "C2"), ("C2", "O")],
+    colors={"C1": "C", "C2": "C", "O": "O"},
+    edge_colors={("C1", "C2"): 1, ("C2", "O"): 2},
+)
+```
+
+`edge_colors` is a dict `{(u, v): color}` or a list aligned with the edges.
+For networkx graphs, `colors` and `edge_colors` can name an attribute
+instead: `canonize(molecule, colors="element", edge_colors="order")`. On a
+multigraph, a named edge attribute gives each pair the tuple of its parallel
+edges' values.
+Automorphisms and isomorphisms preserve edge colors, and
+`canonical_edge_colors` gives the color of each canonical edge. A
+`networkx.MultiGraph` or `MultiDiGraph` uses each edge's multiplicity as its
+color. Edge colors use nauty's layering method on the sparse backend, so the
+canonical form of an edge-colored graph differs from that of the plain graph
+even when all edges have one color. Duplicate pairs in a plain edge list
+still denote a single edge.
+
+### Dense and sparse backends
+
+canonaut has two search backends: a dense one on an adjacency bit matrix and
+a sparse one on adjacency lists. `canonize` picks the sparse backend when the
+graph has at least 64 vertices and an average degree below `0.6 * sqrt(n)`,
+where it is faster: a 4096-vertex cycle takes 1.4 ms instead of 1 s, and a
+2048-vertex graph of average degree 6 takes 1.3 ms instead of 12 ms. The two
+backends give different canonical forms, both valid. The choice depends only
+on the number of vertices and of distinct edges, so isomorphic graphs always
+get the same backend and compare equal. `backend="dense"` or `"sparse"`
+fixes the backend; `"dense"` reproduces the canonical forms of canonaut 1.2.0.
+`result.backend` says which one ran.
+
+```python
+r = canonaut.canonize([(i, (i + 1) % 5000) for i in range(5000)])
+r.backend, r.group_order       # ('sparse', 10000)
+```
 
 ### Fixed vertex colors and canonical keys
 
@@ -126,9 +257,25 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 | Attribute | Type | Meaning |
 |---|---|---|
 | `labeling` | `list` | Original nodes in canonical order: `labeling[i]` is the node at canonical position `i` |
+| `positions` | `dict` | Inverse of `labeling`: `positions[node]` is the node's canonical position |
+| `canonical_graph` | `Graph` | The canonical form on `0..n-1`, with colors |
 | `orbits` | `list[list]` | Automorphism-group orbits, as groups of original nodes |
-| `canonical_edges` | `list[tuple[int,int]]` | Edges of the canonical form, in canonical-position (`0..n-1`) space |
+| `canonical_edges` | `list[tuple[int,int]]` | Edges of the canonical form, in canonical-position (`0..n-1`) space; both orientations for plain undirected graphs |
+| `canonical_edge_colors` | `list` or `None` | Color of each canonical edge, for edge-colored graphs and multigraphs |
+| `group_order` | `int` | Exact order of the automorphism group |
+| `backend` | `str` | `"dense"` or `"sparse"`, the backend that ran |
 | `group_size1`, `group_size2` | `float`, `int` | `\|Aut(G)\| ~= group_size1 * 10**group_size2` |
 | `num_orbits`, `num_generators` | `int` | |
-| `generators` | `list[dict]` | Automorphism generators as `{node: image_node}` maps (only when `generators=True`) |
+| `generators` | `list[dict]` | Automorphism generators as `{node: image_node}` maps |
+| `.automorphism_group()` | `AutomorphismGroup` | The group, from the generators |
 | `.canonical_bytes()` | `bytes` | Hashable canonical key |
+| `.canonical_hash()` | `str` | SHA-256 hex digest of the key |
+
+Results compare and hash by `canonical_bytes()`, so `==` means isomorphic.
+
+The list attributes are converted on first access and then cached, so a
+result used only for `canonical_bytes()` costs little.
+
+Results, `Graph` and `AutomorphismGroup` can be pickled, so they work with
+`multiprocessing`, `concurrent.futures` and disk caches. A pickled group
+stores its generators and rebuilds its stabilizer chain when loaded.

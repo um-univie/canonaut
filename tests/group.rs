@@ -1,8 +1,8 @@
 use canonaut::{
     enumerate::{EnumerateOptions, GraphEnumerator},
     generators::{
-        generate_cfi_graph, generate_complete_graph, generate_cycle_graph, generate_paley_graph,
-        generate_random_graph, generate_star_graph,
+        generate_cfi_graph, generate_complete_graph, generate_cycle_graph, generate_empty_graph,
+        generate_hadamard_graph, generate_paley_graph, generate_random_graph, generate_star_graph,
     },
     group::PermutationGroup,
     structs::{CanonautManager, DenseGraph},
@@ -56,6 +56,14 @@ fn check_listing(group: &PermutationGroup) -> BTreeSet<Vec<u32>> {
         (0..n as u32).collect::<Vec<_>>(),
         "identity first"
     );
+    for (index, e) in elements.iter().enumerate() {
+        assert_eq!(
+            group.element(index as u128).as_ref(),
+            Some(e),
+            "element({index})"
+        );
+    }
+    assert_eq!(group.element(elements.len() as u128), None);
     let set: BTreeSet<_> = elements.iter().cloned().collect();
     assert_eq!(set.len(), elements.len(), "elements repeat");
     for e in &elements {
@@ -231,4 +239,99 @@ fn orders_match_nauty_on_structured_graphs() {
     );
     graph.set_colors(vec![0, 1, 0, 1, 0, 1]);
     assert_eq!(manager.automorphism_group_of_graph(&graph).order(), Some(6));
+}
+
+/// Dense adjacency of `n` vertices as a sparse graph.
+fn sparse_of(n: usize, adjacency: &[usize]) -> canonaut::structs::SparseGraph {
+    let words = words_needed(n);
+    let mut edges = Vec::new();
+    for v in 0..n {
+        for w in v + 1..n {
+            let word = adjacency[v * words + w / 64];
+            if word >> (63 - w % 64) & 1 == 1 {
+                edges.push((v, w));
+            }
+        }
+    }
+    canonaut::structs::SparseGraph::from_edges(n, &edges)
+}
+
+#[test]
+fn exact_order_from_the_search_matches_the_stabilizer_chain() {
+    let mut cases: Vec<(String, usize, Vec<usize>)> = vec![
+        ("empty 1".into(), 1, generate_empty_graph(1)),
+        ("empty 40".into(), 40, generate_empty_graph(40)),
+        ("K30".into(), 30, generate_complete_graph(30)),
+        ("C50".into(), 50, generate_cycle_graph(50)),
+        ("star 35".into(), 35, generate_star_graph(35)),
+        ("Paley 29".into(), 29, generate_paley_graph(29)),
+        ("Hadamard 8".into(), 0, generate_hadamard_graph(8)),
+        ("CFI 6".into(), 0, generate_cfi_graph(6, false)),
+    ];
+    for seed in 0..60 {
+        let n = 5 + (seed as usize * 7) % 30;
+        let density = [0.05, 0.2, 0.5, 0.9][seed as usize % 4];
+        cases.push((
+            format!("random {n} {density} {seed}"),
+            n,
+            generate_random_graph(n, density, seed),
+        ));
+    }
+    for (name, n, adjacency) in cases {
+        let n = if n == 0 {
+            (1..=4096)
+                .find(|&n| n * words_needed(n) == adjacency.len())
+                .unwrap()
+        } else {
+            n
+        };
+        for coloring in 0..3 {
+            let colors: Option<Vec<u32>> = match coloring {
+                0 => None,
+                1 => Some((0..n as u32).map(|v| u32::from(v == 0)).collect()),
+                _ => Some((0..n as u32).map(|v| v % 3).collect()),
+            };
+            let mut manager = CanonautManager::new(n);
+            let order = manager
+                .automorphism_group(&adjacency, colors.as_deref())
+                .order();
+            assert_eq!(manager.group_order(), order, "{name}, coloring {coloring}");
+            let mut canonizer = CanonautManager::new(n).with_canonization();
+            match &colors {
+                Some(colors) => canonizer.canonize_with_colors(&adjacency, colors),
+                None => canonizer.canonize(&adjacency),
+            }
+            assert_eq!(
+                canonizer.group_order(),
+                order,
+                "{name} canonize, coloring {coloring}"
+            );
+            let mut sparse = canonaut::structs::SparseCanonautManager::new(n);
+            let graph = sparse_of(n, &adjacency);
+            match &colors {
+                Some(colors) => sparse.canonize_graph_with_colors(&graph, colors),
+                None => sparse.canonize_graph(&graph),
+            }
+            assert_eq!(
+                sparse.group_order(),
+                order,
+                "{name} sparse, coloring {coloring}"
+            );
+        }
+    }
+    // Far beyond 10^10, where nauty's floating-point size is rounded.
+    let mut manager = CanonautManager::new(33);
+    manager.canonize(&generate_empty_graph(33));
+    assert_eq!(manager.group_order(), Some(factorial(33)));
+    let product: u128 = manager
+        .group_order_factors()
+        .iter()
+        .map(|&f| u128::from(f))
+        .product();
+    assert_eq!(product, factorial(33));
+    // Beyond u128: 40! has 160 bits.
+    manager = CanonautManager::new(40);
+    manager.canonize(&generate_empty_graph(40));
+    assert_eq!(manager.group_order(), None);
+    assert_eq!(manager.group_order_factors().len(), 39);
 }

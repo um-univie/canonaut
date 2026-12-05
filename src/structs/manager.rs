@@ -119,6 +119,10 @@ pub(crate) struct AlgorithmContext {
     pub first_nontrivial_level: u32,
     /// Depth at which the partition became uniform.
     pub uniform_partition_depth: u32,
+    /// The factors nauty multiplies into the group size along the first
+    /// path (orbit lengths of the successive stabilizers, 1s left out);
+    /// their product is the exact group order.
+    pub group_order_factors: Vec<u32>,
     /// Level at which the first path last matched the canonical path.
     pub first_path_match_level: u32,
     /// Level at which the canonical path was last updated.
@@ -666,6 +670,26 @@ impl CanonautManager {
     /// [`canonize`](Self::canonize) will reallocate the buffer as needed.
     pub fn take_canonical_graph(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.canonical_graph)
+    }
+
+    /// Exact order of the automorphism group found by the last call, or
+    /// `None` if it exceeds `u128::MAX`. Unlike `statistics().group_size1`
+    /// it is exact for every size; it is the product of
+    /// [`group_order_factors`](Self::group_order_factors).
+    pub fn group_order(&self) -> Option<u128> {
+        self.group_order_factors()
+            .iter()
+            .try_fold(1u128, |order, &factor| {
+                order.checked_mul(u128::from(factor))
+            })
+    }
+
+    /// Integers whose product is the exact automorphism group order of the
+    /// last call: the orbit lengths of the successive point stabilizers
+    /// along nauty's first search path. Use them for orders beyond
+    /// `u128` (for example with a big-integer type).
+    pub fn group_order_factors(&self) -> &[u32] {
+        &self.options.algorithm_context.group_order_factors
     }
 
     /// Returns a reference to the statistics collected during the last [`canonize`](Self::canonize) call.

@@ -77,7 +77,8 @@ impl ValidatedSparseGraph {
 ///
 /// Input and canonical output storage are O(n + e). Working buffers retain
 /// capacity across calls. Directedness is configured with [`Self::with_digraph`];
-/// loops automatically enable digraph mode, as required by nauty. Sparse and
+/// loops automatically enable digraph mode, as required by nauty, without the
+/// digraph invariant that [`Self::with_digraph`] adds (as in `labelg -S`). Sparse and
 /// dense canonical representatives can differ: compare canonical forms only
 /// when computed with the same backend and options.
 ///
@@ -164,6 +165,26 @@ impl SparseCanonautManager {
     ) -> Self {
         self.options.user_automorphism_procedure = Some(callback);
         self
+    }
+
+    /// Exact order of the automorphism group found by the last call, or
+    /// `None` if it exceeds `u128::MAX`. Unlike `statistics().group_size1`
+    /// it is exact for every size; it is the product of
+    /// [`group_order_factors`](Self::group_order_factors).
+    pub fn group_order(&self) -> Option<u128> {
+        self.group_order_factors()
+            .iter()
+            .try_fold(1u128, |order, &factor| {
+                order.checked_mul(u128::from(factor))
+            })
+    }
+
+    /// Integers whose product is the exact automorphism group order of the
+    /// last call: the orbit lengths of the successive point stabilizers
+    /// along nauty's first search path. Use them for orders beyond
+    /// `u128` (for example with a big-integer type).
+    pub fn group_order_factors(&self) -> &[u32] {
+        &self.options.algorithm_context.group_order_factors
     }
 
     /// Group size, orbit count and search statistics of the last call.
@@ -334,13 +355,18 @@ impl SparseCanonautManager {
             Some(graph) => &graph.packed,
             None => &self.input,
         };
+        // Loops need digraph mode for the automorphism test, but only real
+        // digraphs get nauty's digraph invariant, as in labelg -S. On a
+        // symmetric graph refinement leaves an equitable partition, on which
+        // the invariant is constant within every cell, so it never splits a
+        // cell there; it only cost O(n + e) at every search node.
         self.options.digraph = self.directed || loops;
-        self.options.invariant_procedure = if self.options.digraph {
+        self.options.invariant_procedure = if self.directed {
             Some(adjacencies)
         } else {
             None
         };
-        self.options.max_invariant_level = if self.options.digraph { 999 } else { 1 };
+        self.options.max_invariant_level = if self.directed { 999 } else { 1 };
         self.options.default_partition = colors.is_none();
         crate::sparse::prepare_workspace(&mut self.context, n);
         self.labeling.resize(n, 0);
