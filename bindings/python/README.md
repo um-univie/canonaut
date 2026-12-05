@@ -88,6 +88,32 @@ and random elements are cheap even for groups far too large to list (such
 as the 40! automorphisms of 40 isolated vertices). `canonize(...)` results
 give the same group with `.automorphism_group()`.
 
+`result.edge_orbits` groups the edges the same way: edges that some
+automorphism maps onto each other share a group.
+
+```python
+r = canonaut.canonize([(0, 1), (1, 2), (2, 3), (3, 0), (0, 2)])  # a 4-cycle with a chord
+r.edge_orbits               # [[(1, 0), (1, 2), (3, 0), (3, 2)], [(0, 2)]]
+```
+
+### Hypergraphs
+
+```python
+fano = [(1, 2, 3), (1, 4, 5), (1, 6, 7), (2, 4, 6), (2, 5, 7), (3, 4, 7), (3, 5, 6)]
+r = canonaut.canonize_hypergraph(fano)
+r.group_order               # 168
+r.canonical_hyperedges      # [(0, 1, 2), (0, 3, 4), ...], equal for isomorphic hypergraphs
+r.orbits, r.edge_orbits     # vertex orbits, and hyperedge orbits as hyperedge ids
+```
+
+`canonize_hypergraph` canonizes the incidence graph, with vertices and
+hyperedges colored apart, so two results are equal exactly when the
+hypergraphs are isomorphic. Hyperedges may repeat and keep their
+multiplicity; a mapping `{edge_id: vertices}` names them, otherwise they are
+numbered. `colors` and `edge_colors` color vertices and hyperedges. The group
+order counts permutations of the vertices, so swapping identical hyperedges
+does not count.
+
 ### Graphs and files
 
 ```python
@@ -265,7 +291,8 @@ r = canonaut.raw.canonize(4, [(0,1),(1,2),(2,3)], colors=[0,0,1,1])
 | `group_order` | `int` | Exact order of the automorphism group |
 | `backend` | `str` | `"dense"` or `"sparse"`, the backend that ran |
 | `group_size1`, `group_size2` | `float`, `int` | `\|Aut(G)\| ~= group_size1 * 10**group_size2` |
-| `num_orbits`, `num_generators` | `int` | |
+| `edge_orbits` | `list[list[tuple]]` | Automorphism-group orbits on the edges |
+| `num_orbits`, `num_edge_orbits`, `num_generators` | `int` | |
 | `generators` | `list[dict]` | Automorphism generators as `{node: image_node}` maps |
 | `.automorphism_group()` | `AutomorphismGroup` | The group, from the generators |
 | `.canonical_bytes()` | `bytes` | Hashable canonical key |

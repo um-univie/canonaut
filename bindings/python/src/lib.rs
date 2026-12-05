@@ -585,6 +585,74 @@ impl CanonResult {
         )
     }
 
+    /// Orbits of the automorphism group on the edges of the canonical form.
+    ///
+    /// Returns
+    /// -------
+    /// tuple[list[tuple[int, int]], list[int]]
+    ///     The distinct edges of the canonical form on positions ``0..n-1``
+    ///     (``u <= v`` unless directed, sorted), and for each the index of
+    ///     the first edge of its orbit. Generators are carried over to the
+    ///     canonical positions, so no input edges are needed.
+    fn edge_orbits(&self) -> (Vec<(usize, usize)>, Vec<u32>) {
+        let n = self.n;
+        let directed = self.directed;
+        let normal = |u: usize, v: usize| if directed || u <= v { (u, v) } else { (v, u) };
+        let mut edges: Vec<(usize, usize)> = self
+            .canonical_edges
+            .iter()
+            .map(|&(u, v)| normal(u, v))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut position = vec![0usize; n];
+        for (i, &v) in self.labeling.iter().enumerate() {
+            position[v as usize] = i;
+        }
+        fn find(parent: &mut [u32], mut e: u32) -> u32 {
+            while parent[e as usize] != e {
+                let next = parent[parent[e as usize] as usize];
+                parent[e as usize] = next;
+                e = next;
+            }
+            e
+        }
+        // Generators often move few vertices, and an edge between fixed
+        // vertices is its own image, so only edges at moved vertices are
+        // looked up.
+        let mut incident: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for (k, &(u, v)) in edges.iter().enumerate() {
+            incident[u].push(k as u32);
+            if v != u {
+                incident[v].push(k as u32);
+            }
+        }
+        let mut parent: Vec<u32> = (0..edges.len() as u32).collect();
+        if n > 0 {
+            for generator in self.generators_flat.chunks(n) {
+                // Canonical position i holds input vertex labeling[i].
+                let image = |i: usize| position[generator[self.labeling[i] as usize] as usize];
+                let moved = (0..n).filter(|&i| image(i) != i);
+                for k in moved.flat_map(|i| incident[i].iter().copied()) {
+                    let (u, v) = edges[k as usize];
+                    let target = normal(image(u), image(v));
+                    let j = edges
+                        .binary_search(&target)
+                        .expect("automorphisms map edges to edges")
+                        as u32;
+                    let (a, b) = (find(&mut parent, k), find(&mut parent, j));
+                    // The smaller index stays the root, so roots are the
+                    // first edges of their orbits.
+                    parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+        let orbits = (0..edges.len() as u32)
+            .map(|k| find(&mut parent, k))
+            .collect();
+        (edges, orbits)
+    }
+
     /// The backend that produced the canonical form: ``"dense"`` or
     /// ``"sparse"`` (edge-coloured graphs always use the sparse one).
     #[getter]

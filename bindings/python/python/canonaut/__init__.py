@@ -8,7 +8,9 @@ multiplicities act as edge colors).
 
 - Canonical forms and isomorphism: `canonize`, `canonize_many`,
   `are_isomorphic`, `isomorphism`, `isomorphism_classes`, `unique`.
-- Symmetry: `automorphism_group`, `automorphism_group_order`.
+- Symmetry: `automorphism_group`, `automorphism_group_order`, and the
+  vertex and edge orbits on every `canonize` result.
+- Hypergraphs: `canonize_hypergraph`.
 - Files: `read_graphs`, `write_graphs`, `decode`, `encode` (graph6,
   sparse6 and digraph6), and the `Graph` value type they use.
 - Generation: `enumerate_graphs`, `count_graphs`.
@@ -29,6 +31,7 @@ from . import _canonaut as raw
 from ._canonaut import CanonResult as _RawCanonResult
 from ._graph import Graph, _encode_prepared, decode, read_graphs
 from ._group import AutomorphismGroup
+from ._hypergraph import HypergraphResult, canonize_hypergraph
 
 __all__ = [
     "canonize",
@@ -39,6 +42,7 @@ __all__ = [
     "unique",
     "automorphism_group",
     "automorphism_group_order",
+    "canonize_hypergraph",
     "enumerate_graphs",
     "count_graphs",
     "read_graphs",
@@ -50,6 +54,7 @@ __all__ = [
     "Graph",
     "CanonResult",
     "AutomorphismGroup",
+    "HypergraphResult",
     "raw",
 ]
 
@@ -482,6 +487,12 @@ class CanonResult:
     orbits : list[list]
         Automorphism-group orbits, as groups of original nodes: nodes that
         some automorphism maps onto each other share a group.
+    edge_orbits : list[list[tuple]]
+        Orbits of the automorphism group on the edges, as groups of
+        ``(node, node)`` pairs: edges that some automorphism maps onto each
+        other share a group. Each edge appears once; parallel edges of a
+        multigraph count as one.
+    num_edge_orbits : int
     generators : list[dict]
         Automorphism generators as ``{node: image_node}`` maps.
     group_order : int
@@ -504,6 +515,7 @@ class CanonResult:
         "_canonical_edges",
         "_canonical_edge_colors",
         "_generators",
+        "_edge_orbits",
         "_key",
     )
 
@@ -512,6 +524,7 @@ class CanonResult:
         self._prepared = prepared
         self._labeling = self._orbits = self._canonical_edges = None
         self._canonical_edge_colors = self._generators = self._key = None
+        self._edge_orbits = None
 
     def __reduce__(self):
         # Caches are rebuilt on demand; the input edges are not needed.
@@ -538,6 +551,21 @@ class CanonResult:
                 groups.setdefault(raw_orbits[v], []).append(node)
             self._orbits = list(groups.values())
         return self._orbits
+
+    @property
+    def edge_orbits(self) -> list:
+        if self._edge_orbits is None:
+            edges, ids = self._raw.edge_orbits()
+            labeling = self.labeling
+            groups: dict = {}
+            for (u, v), orbit in zip(edges, ids):
+                groups.setdefault(orbit, []).append((labeling[u], labeling[v]))
+            self._edge_orbits = list(groups.values())
+        return self._edge_orbits
+
+    @property
+    def num_edge_orbits(self) -> int:
+        return len(self.edge_orbits)
 
     @property
     def canonical_edges(self) -> list:
