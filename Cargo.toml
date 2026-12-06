@@ -5,16 +5,16 @@ resolver = "3"
 
 [package]
 name = "canonaut"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
-description = "Rust port of nauty: graph automorphism groups and canonical labelings"
+description = "Graph isomorphism, canonical labeling and automorphism groups in safe Rust: a port of nauty with sparse graphs, coloured edges, graph6/sparse6 I/O, graph enumeration and a CLI"
 repository = "https://github.com/um-univie/canonaut"
 documentation = "https://docs.rs/canonaut"
 readme = "README.md"
-keywords = ["graph", "canonicalization", "isomorphism", "automorphism", "nauty"]
-categories = ["algorithms", "science", "mathematics"]
+keywords = ["graph-isomorphism", "canonical-labeling", "automorphism", "nauty", "graph"]
+categories = ["algorithms", "mathematics", "science", "data-structures", "command-line-utilities"]
 # Measurement notes and CI configuration live in the repository only.
 exclude = ["/repro/", "/.github/", "/.zenodo.json"]
 

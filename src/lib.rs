@@ -1,8 +1,13 @@
-//! Graph canonicalization and automorphism group computation.
+//! Graph isomorphism, canonical labeling and automorphism groups.
 //!
 //! `canonaut` is a safe Rust port of the [nauty](https://pallini.di.uniroma1.it/)
 //! algorithm (McKay 1981; McKay & Piperno 2014) for computing canonical labelings
-//! and automorphism groups of graphs.
+//! and automorphism groups of graphs. Two graphs are isomorphic exactly when
+//! their canonical forms are equal. Dense and sparse graphs, digraphs, vertex
+//! colours, edge colours and multigraphs are supported, along with graph
+//! enumeration, graph6/sparse6/digraph6 I/O and permutation groups. The same
+//! crate installs the `canonaut` command-line tool, and `pip install canonaut`
+//! gives the Python bindings.
 //!
 //! # Quick start
 //!
