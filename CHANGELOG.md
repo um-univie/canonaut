@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-06
+
 ### Added
 
 - The `canonaut` command-line tool, with the commands `canon` (canonical

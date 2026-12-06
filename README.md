@@ -16,14 +16,23 @@
 </p>
 
 canonaut is a safe Rust implementation of McKay's
-[nauty](https://pallini.di.uniroma1.it/) algorithm. For a graph it computes
+[nauty](https://pallini.di.uniroma1.it/) algorithm for graph isomorphism,
+canonical labeling and automorphism groups. For a graph it computes
 
 - a canonical form: two graphs are isomorphic if and only if their canonical
-  forms are equal;
-- the automorphism group: generators, orbits and the group size.
+  forms are equal, so a hash of the form deduplicates graphs up to
+  isomorphism;
+- the automorphism group: generators, orbits and the exact group order.
 
-It also enumerates nonisomorphic graphs (a port of nauty's `geng`), reads and
-writes graph6, sparse6 and digraph6, and computes full permutation groups.
+Graphs can be dense or sparse, directed, vertex-coloured, edge-coloured or
+multigraphs. canonaut also enumerates nonisomorphic graphs (a port of nauty's
+`geng`), reads and writes graph6, sparse6 and digraph6, and computes full
+permutation groups. It is a Rust library, a command-line tool, and a Python
+package (`pip install canonaut`) that takes networkx graphs, NumPy arrays,
+SciPy sparse matrices and hypergraphs. Its canonical forms match nauty's
+`labelg` byte for byte. In every benchmark measured it runs as fast as C
+nauty or faster, up to 3 times on large sparse graphs
+([performance](docs/performance.md)).
 
 ## Installation
 

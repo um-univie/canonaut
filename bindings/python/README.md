@@ -1,9 +1,21 @@
 # canonaut (Python)
 
-Graph canonicalization and automorphism groups: Python bindings for
-[canonaut](https://github.com/um-univie/canonaut), a safe Rust port of
-[nauty](https://pallini.di.uniroma1.it/). The PyPI package and the Rust crate
-share the name.
+Fast graph isomorphism, canonical forms and automorphism groups for Python.
+canonaut is a safe Rust port of [nauty](https://pallini.di.uniroma1.it/),
+shipped as prebuilt wheels for Linux, macOS and Windows with no C compiler or
+nauty installation needed. The PyPI package and the
+[Rust crate](https://github.com/um-univie/canonaut) share the name.
+
+- **Isomorphism:** canonical forms, hashes and keys that are equal exactly
+  when graphs are isomorphic; isomorphism tests and explicit node mappings;
+  deduplication of large graph collections, in parallel.
+- **Symmetry:** automorphism generators, vertex and edge orbits, and exact
+  group orders.
+- **Inputs:** edge lists with any hashable node labels, networkx graphs, NumPy
+  edge arrays, SciPy sparse matrices, and graph6, sparse6 and digraph6 files.
+- **Graph kinds:** directed graphs, vertex and edge colours (such as atom and
+  bond types), multigraphs, hypergraphs, and a sparse backend for large
+  graphs.
 
 ## Install
 

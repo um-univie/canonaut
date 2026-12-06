@@ -4,28 +4,68 @@ build-backend = "maturin"
 
 [project]
 name = "canonaut"
-version = "1.2.0"
-description = "Graph canonicalization and automorphism groups: a safe Rust port of nauty"
+version = "1.3.0"
+description = "Fast graph isomorphism, canonical forms and automorphism groups: nauty in safe Rust, for networkx, NumPy, SciPy and hypergraphs"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
-keywords = ["graph", "canonicalization", "automorphism", "isomorphism", "nauty"]
+keywords = [
+    "graph isomorphism",
+    "canonical form",
+    "canonical labeling",
+    "canonicalization",
+    "automorphism group",
+    "graph automorphism",
+    "graph symmetry",
+    "orbits",
+    "nauty",
+    "pynauty",
+    "networkx",
+    "hypergraph",
+    "multigraph",
+    "edge colors",
+    "graph6",
+    "sparse6",
+    "digraph6",
+    "graph enumeration",
+    "graph hashing",
+    "deduplication",
+    "cheminformatics",
+    "molecular graphs",
+    "combinatorics",
+    "graph theory",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
 
 [project.urls]
 Homepage = "https://github.com/um-univie/canonaut"
 Repository = "https://github.com/um-univie/canonaut"
-Documentation = "https://docs.rs/canonaut"
+Documentation = "https://github.com/um-univie/canonaut/tree/master/bindings/python#readme"
+"Rust crate" = "https://docs.rs/canonaut"
 Changelog = "https://github.com/um-univie/canonaut/blob/master/CHANGELOG.md"
+Issues = "https://github.com/um-univie/canonaut/issues"
+Citation = "https://doi.org/10.5281/zenodo.21904399"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
