@@ -1,5 +1,7 @@
 [workspace]
 members = ["bindings/python"]
+# Built for wasm32 with its own lock file; see bindings/js/build.sh.
+exclude = ["bindings/js"]
 default-members = ["."]
 resolver = "3"
 

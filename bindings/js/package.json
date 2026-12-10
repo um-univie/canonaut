@@ -1,0 +1,32 @@
+{
+  "name": "canonaut",
+  "version": "1.3.0",
+  "description": "Graph isomorphism, canonical labeling and automorphism groups in WebAssembly: nauty in safe Rust, with graph6/sparse6/digraph6 and graph enumeration",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/um-univie/canonaut.git",
+    "directory": "bindings/js"
+  },
+  "homepage": "https://github.com/um-univie/canonaut",
+  "keywords": ["graph-isomorphism", "canonical-labeling", "canonical-form", "automorphism", "nauty", "graph-theory", "graph6", "combinatorics", "wasm", "webassembly"],
+  "main": "node/canonaut.js",
+  "types": "node/canonaut.d.ts",
+  "exports": {
+    ".": {
+      "types": "./node/canonaut.d.ts",
+      "node": "./node/canonaut.js",
+      "default": "./web/canonaut.js"
+    },
+    "./web": {
+      "types": "./web/canonaut.d.ts",
+      "default": "./web/canonaut.js"
+    }
+  },
+  "files": ["node/", "web/", "README.md", "LICENSE.txt", "NOTICE"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node --test test/canonaut.test.cjs test/web.test.mjs"
+  }
+}
