@@ -1,7 +1,8 @@
 name: JavaScript package
 
 # The WebAssembly build for npm: built and tested under Node.js for every
-# pull request, push to master and tag; published to npm on tags.
+# pull request, push to master and tag; published to npm on tags, or by a
+# manual run on master for a version that is already tagged.
 # bindings/js/build.sh builds the same package locally.
 on:
   pull_request:
@@ -11,6 +12,11 @@ on:
     tags: ['v*']
     paths-ignore: ['**.md', 'docs/**', 'assets/**', 'publication/**', 'repro/**']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the package version to npm (it must already be tagged)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,7 +79,9 @@ jobs:
 
   publish:
     name: Publish to npm
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master')
     needs: test
     runs-on: ubuntu-latest
     permissions:
@@ -88,10 +96,15 @@ jobs:
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
-      - name: Check that the package version is the tag's
+      - name: Check that the package version is tagged
         run: |
           version=$(node -p "require('./pkg/package.json').version")
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "package.json says $version, tag is $GITHUB_REF_NAME"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "package.json says $version, tag is $GITHUB_REF_NAME"; exit 1; }
+          else
+            git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/v$version" \
+              || { echo "no tag v$version: tag a release first"; exit 1; }
+          fi
       - name: Publish with provenance
         working-directory: pkg
         run: npm publish --provenance --access public
