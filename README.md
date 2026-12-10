@@ -27,12 +27,12 @@ canonical labeling and automorphism groups. For a graph it computes
 Graphs can be dense or sparse, directed, vertex-coloured, edge-coloured or
 multigraphs. canonaut also enumerates nonisomorphic graphs (a port of nauty's
 `geng`), reads and writes graph6, sparse6 and digraph6, and computes full
-permutation groups. It is a Rust library, a command-line tool, and a Python
-package (`pip install canonaut`) that takes networkx graphs, NumPy arrays,
-SciPy sparse matrices and hypergraphs. Its canonical forms match nauty's
-`labelg` byte for byte. In every benchmark measured it runs as fast as C
-nauty or faster, up to 3 times on large sparse graphs
-([performance](docs/performance.md)).
+permutation groups. It is a Rust library, a command-line tool, an npm
+package for JavaScript, and a Python package (`pip install canonaut`) that
+takes networkx graphs, NumPy arrays, SciPy sparse matrices and hypergraphs.
+Its canonical forms match nauty's `labelg` byte for byte. In every
+benchmark measured it runs as fast as C nauty or faster, up to 3 times on
+large sparse graphs ([performance](docs/performance.md)).
 
 ## Installation
 
@@ -40,6 +40,7 @@ nauty or faster, up to 3 times on large sparse graphs
 cargo add canonaut          # Rust library
 cargo install canonaut      # the canonaut command-line tool
 pip install canonaut        # Python bindings
+npm install canonaut        # JavaScript (WebAssembly)
 ```
 
 A plain build is pure Rust with no C dependencies. It also builds for 32-bit

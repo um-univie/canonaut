@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- An npm package, `canonaut`: canonical forms, isomorphism tests, exact
+  automorphism groups, edge colours, multigraphs, graph6/sparse6/digraph6
+  and graph enumeration in Node.js and browsers, through WebAssembly. See
+  `bindings/js/README.md`.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
