@@ -36,6 +36,10 @@ canonaut.canonize(4, square, { directed: true }).groupOrder;          // 4n
 canonaut.canonize(4, square, { colors: [1, 0, 0, 0] }).groupOrder;    // 2n
 canonaut.canonize(4, square, { backend: 'sparse' }).backend;      // 'sparse'
 
+// Edge colours, such as bond orders, and multigraphs
+canonaut.canonize(4, square, { edgeColors: [1, 2, 1, 2] }).groupOrder;          // 4n
+canonaut.canonize(3, [[0, 1], [0, 1], [1, 2], [2, 0]], { multigraph: true });  // a doubled edge
+
 // graph6, sparse6 and digraph6
 canonaut.toGraph6(3, [[0, 1], [1, 2], [2, 0]]);   // 'Bw'
 canonaut.parseGraphs('Bw\nDQc\n');                // [{ n, edges, directed, format }, ...]

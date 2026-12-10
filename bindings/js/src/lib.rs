@@ -6,8 +6,10 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 
 use canonaut::{
+    edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph},
     enumerate::{EnumerateOptions, GraphEnumerator},
     graph6::{self, Record},
+    group::PermutationGroup,
     structs::{BitSetOpsMSB0, CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph},
     utilities::words_needed,
 };
@@ -27,6 +29,12 @@ export interface CanonizeOptions {
   colors?: number[] | Uint32Array;
   /** `"auto"` (the default) picks the sparse backend for large sparse graphs. */
   backend?: "auto" | "dense" | "sparse";
+  /** One colour per edge, a non-negative integer, in the order of `edges`,
+   * such as a bond order. A pair listed twice keeps its last colour. */
+  edgeColors?: number[] | Uint32Array;
+  /** Count repeated pairs as parallel edges: each pair's multiplicity
+   * becomes its edge colour. Not combined with `edgeColors`. */
+  multigraph?: boolean;
 }
 
 export interface EnumerateOptions {
@@ -155,6 +163,16 @@ struct Options {
     directed: bool,
     colors: Option<Vec<u32>>,
     backend: Backend,
+    edge_colors: Option<Vec<u32>>,
+    multigraph: bool,
+}
+
+/// Non-negative integers from an array or a `Uint32Array`.
+fn integers(value: &JsValue, what: &str) -> Result<Vec<u32>, JsError> {
+    numbers(value, what)?
+        .iter()
+        .map(|c| index(c, u32::MAX as usize, what).map(|c| c as u32))
+        .collect()
 }
 
 fn canonize_options(n: usize, options: &JsValue) -> Result<Options, JsError> {
@@ -184,10 +202,22 @@ fn canonize_options(n: usize, options: &JsValue) -> Result<Options, JsError> {
             )));
         }
     };
+    let edge_colors = option(options, "edgeColors")?;
+    let edge_colors = if edge_colors.is_undefined() || edge_colors.is_null() {
+        None
+    } else {
+        Some(integers(&edge_colors, "edge colour")?)
+    };
+    let multigraph = flag(options, "multigraph")?;
+    if multigraph && edge_colors.is_some() {
+        return Err(error("multigraph and edgeColors cannot be combined"));
+    }
     Ok(Options {
         directed: flag(options, "directed")?,
         colors,
         backend,
+        edge_colors,
+        multigraph,
     })
 }
 
@@ -209,6 +239,7 @@ pub struct CanonResult {
     orbits: Vec<u32>,
     canonical_edges: Vec<u32>,
     canonical_colors: Option<Vec<u32>>,
+    canonical_edge_colors: Option<Vec<u32>>,
     generators: Vec<u32>,
     order_factors: Vec<u64>,
     n: usize,
@@ -255,6 +286,13 @@ impl CanonResult {
         self.canonical_edges.clone()
     }
 
+    /// The colour of each edge of `canonicalEdges`, for a graph with edge
+    /// colours or parallel edges; `undefined` otherwise.
+    #[wasm_bindgen(getter, js_name = canonicalEdgeColors)]
+    pub fn canonical_edge_colors(&self) -> Option<Vec<u32>> {
+        self.canonical_edge_colors.clone()
+    }
+
     /// Generators of the automorphism group, each mapping vertex `v` to `g[v]`.
     #[wasm_bindgen(getter)]
     pub fn generators(&self) -> Array {
@@ -272,7 +310,8 @@ impl CanonResult {
             .map_err(|_| error("cannot build the group order"))
     }
 
-    /// `"dense"` or `"sparse"`.
+    /// `"dense"` or `"sparse"`. Graphs with edge colours or parallel edges
+    /// report `"sparse"`.
     #[wasm_bindgen(getter)]
     pub fn backend(&self) -> String {
         self.backend.to_string()
@@ -289,13 +328,21 @@ impl CanonResult {
                 .collect::<Vec<_>>()
                 .join(",")
         };
+        let kind = match (&self.canonical_edge_colors, self.backend) {
+            (Some(_), _) => 'c',
+            (None, "sparse") => 's',
+            (None, _) => 'd',
+        };
         format!(
-            "{}{}:{}:{}:{}",
-            if self.backend == "sparse" { 's' } else { 'd' },
+            "{kind}{}:{}:{}:{}:{}",
             if self.directed { 'a' } else { 'e' },
             self.n,
             join(&self.canonical_edges),
             self.canonical_colors
+                .as_deref()
+                .map(join)
+                .unwrap_or_default(),
+            self.canonical_edge_colors
                 .as_deref()
                 .map(join)
                 .unwrap_or_default()
@@ -326,12 +373,49 @@ fn decimal_product(factors: &[u64]) -> String {
     out
 }
 
-fn canonize_graph(n: usize, edges: &[(usize, usize)], options: Options) -> CanonResult {
+fn canonize_graph(
+    n: usize,
+    edges: &[(usize, usize)],
+    options: Options,
+) -> Result<CanonResult, JsError> {
     let Options {
         directed,
         colors,
         backend,
+        edge_colors,
+        multigraph,
     } = options;
+    if multigraph {
+        // Each pair once, coloured by how often it is listed.
+        let mut pairs: Vec<(usize, usize)> = edges
+            .iter()
+            .map(|&(u, v)| if directed || u <= v { (u, v) } else { (v, u) })
+            .collect();
+        pairs.sort_unstable();
+        let mut counts: Vec<(usize, usize, u32)> = Vec::new();
+        for (u, v) in pairs {
+            match counts.last_mut() {
+                Some((a, b, count)) if (*a, *b) == (u, v) => *count += 1,
+                _ => counts.push((u, v, 1)),
+            }
+        }
+        return Ok(canonize_edge_colored(n, &counts, directed, colors));
+    }
+    if let Some(edge_colors) = edge_colors {
+        if edge_colors.len() != edges.len() {
+            return Err(error(format!(
+                "edgeColors has {} entries for {} edges",
+                edge_colors.len(),
+                edges.len()
+            )));
+        }
+        let triples: Vec<_> = edges
+            .iter()
+            .zip(edge_colors)
+            .map(|(&(u, v), c)| (u, v, c))
+            .collect();
+        return Ok(canonize_edge_colored(n, &triples, directed, colors));
+    }
     if backend != Backend::Dense && (backend == Backend::Sparse || n >= AUTO_SPARSE_MIN_ORDER) {
         let graph = if directed {
             SparseGraph::from_arcs(n, edges)
@@ -340,10 +424,73 @@ fn canonize_graph(n: usize, edges: &[(usize, usize)], options: Options) -> Canon
         };
         if backend == Backend::Sparse || prefers_sparse(n, graph.number_of_directed_edges, directed)
         {
-            return canonize_sparse(&graph, directed, colors);
+            return Ok(canonize_sparse(&graph, directed, colors));
         }
     }
-    canonize_dense(n, edges, directed, colors)
+    Ok(canonize_dense(n, edges, directed, colors))
+}
+
+/// The smallest vertex of each vertex's orbit under `group`.
+fn orbit_representatives(n: usize, group: &PermutationGroup) -> Vec<u32> {
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    fn find(parent: &mut [u32], mut v: u32) -> u32 {
+        while parent[v as usize] != v {
+            parent[v as usize] = parent[parent[v as usize] as usize];
+            v = parent[v as usize];
+        }
+        v
+    }
+    for generator in group.generators() {
+        for (v, &image) in generator.iter().enumerate() {
+            let (a, b) = (find(&mut parent, v as u32), find(&mut parent, image));
+            parent[a.max(b) as usize] = a.min(b);
+        }
+    }
+    (0..n as u32).map(|v| find(&mut parent, v)).collect()
+}
+
+/// A graph with coloured edges, by nauty's layering method.
+fn canonize_edge_colored(
+    n: usize,
+    edges: &[(usize, usize, u32)],
+    directed: bool,
+    colors: Option<Vec<u32>>,
+) -> CanonResult {
+    let mut graph = if directed {
+        EdgeColoredGraph::new_directed(n)
+    } else {
+        EdgeColoredGraph::new(n)
+    };
+    for &(u, v, color) in edges {
+        graph.add_edge(u, v, color);
+    }
+    if let Some(colors) = colors {
+        graph.set_vertex_colors(colors);
+    }
+    let mut canonizer = EdgeColoredCanonizer::new();
+    let canonical = canonizer.canonize(&graph);
+    let group = canonizer.automorphism_group(&graph);
+    let (canonical_edges, canonical_edge_colors): (Vec<_>, Vec<_>) = canonical
+        .form
+        .edges()
+        .map(|(u, v, color)| ([u as u32, v as u32], color))
+        .unzip();
+    CanonResult {
+        orbits: orbit_representatives(n, &group),
+        canonical_colors: canonical.form.vertex_colors().map(<[u32]>::to_vec),
+        canonical_edges: canonical_edges.concat(),
+        canonical_edge_colors: Some(canonical_edge_colors),
+        labeling: canonical.labeling,
+        generators: group.generators().concat(),
+        order_factors: group
+            .orbit_lengths()
+            .into_iter()
+            .map(|length| length as u64)
+            .collect(),
+        n,
+        directed,
+        backend: "sparse",
+    }
 }
 
 fn canonize_sparse(graph: &SparseGraph, directed: bool, colors: Option<Vec<u32>>) -> CanonResult {
@@ -373,6 +520,7 @@ fn canonize_sparse(graph: &SparseGraph, directed: bool, colors: Option<Vec<u32>>
         labeling,
         orbits: manager.orbits()[..n].to_vec(),
         canonical_edges,
+        canonical_edge_colors: None,
         generators: GENERATORS.with(|g| g.take()),
         order_factors: manager
             .group_order_factors()
@@ -425,6 +573,7 @@ fn canonize_dense(
         labeling,
         orbits: manager.orbits()[..n].to_vec(),
         canonical_edges,
+        canonical_edge_colors: None,
         generators: GENERATORS.with(|g| g.take()),
         order_factors: manager
             .group_order_factors()
@@ -448,11 +597,12 @@ pub fn canonize(
     let options = JsValue::from(options);
     let edges = read_edges(n, &edges)?;
     let options = canonize_options(n, &options)?;
-    Ok(canonize_graph(n, &edges, options))
+    canonize_graph(n, &edges, options)
 }
 
 /// Whether two graphs are isomorphic. `options` applies to both, except
-/// colours, which are not supported here: compare `canonicalKey`s instead.
+/// vertex and edge colours, which belong to one graph: compare
+/// `canonicalKey`s instead.
 #[wasm_bindgen(js_name = areIsomorphic)]
 pub fn are_isomorphic(
     n1: usize,
@@ -462,7 +612,9 @@ pub fn are_isomorphic(
     #[wasm_bindgen(unchecked_optional_param_type = "CanonizeOptions")] options: Option<Object>,
 ) -> Result<bool, JsError> {
     let options = JsValue::from(options);
-    if !option(&options, "colors")?.is_undefined() {
+    if !option(&options, "colors")?.is_undefined()
+        || !option(&options, "edgeColors")?.is_undefined()
+    {
         return Err(error(
             "areIsomorphic takes no colours; compare canonicalKey instead",
         ));
@@ -472,8 +624,8 @@ pub fn are_isomorphic(
     if n1 != n2 {
         return Ok(false);
     }
-    let a = canonize_graph(n1, &edges1, canonize_options(n1, &options)?);
-    let b = canonize_graph(n2, &edges2, canonize_options(n2, &options)?);
+    let a = canonize_graph(n1, &edges1, canonize_options(n1, &options)?)?;
+    let b = canonize_graph(n2, &edges2, canonize_options(n2, &options)?)?;
     Ok(a.canonical_key() == b.canonical_key())
 }
 
