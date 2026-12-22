@@ -1,6 +1,7 @@
 // The Node.js build (CommonJS).
 const test = require('node:test');
 const assert = require('node:assert');
+const { Worker } = require('node:worker_threads');
 const canonaut = require('../pkg/node/canonaut.js');
 
 const cycle = (n) => Array.from({ length: n }, (_, i) => [i, (i + 1) % n]);
@@ -161,4 +162,17 @@ test('vertex counts are checked', () => {
 test('short sparse6 records with huge orders are errors', () => {
   assert.throws(() => canonaut.parseGraphs('Bw\n:~~@?????'), /line 2.*supported limit/);
   assert.throws(() => canonaut.parseGraphs(':~~C?????'), /line 1.*supported limit/);
+});
+
+test('deep searches do not exhaust the call stack', async () => {
+  // A small stack makes a search 1000 levels deep enough.
+  const source = `
+    const canonaut = require(${JSON.stringify(require.resolve('../pkg/node/canonaut.js'))});
+    for (const backend of ['dense', 'sparse']) canonaut.canonize(1000, [], { backend });`;
+  const worker = new Worker(source, { eval: true, resourceLimits: { stackSizeMb: 0.5 } });
+  const code = await new Promise((resolve, reject) => {
+    worker.on('error', reject);
+    worker.on('exit', resolve);
+  });
+  assert.strictEqual(code, 0);
 });

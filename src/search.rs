@@ -11,6 +11,7 @@ use crate::{
     },
     utilities::safe_orbjoin,
 };
+use std::ops::ControlFlow;
 
 // Approximation of real group size
 pub fn multiply(number1: &mut f64, number2: &mut u32, factor: u32) {
@@ -110,7 +111,7 @@ pub fn validate_dispatch_vector(dispatch_vec: &DispatchVec) -> bool {
 ///
 /// * Modifies `stats.error_status_code` if an error occurs during initialization or execution.
 ///
-/// `USE_INVARIANTS` specializes the recursive search so dense callers retain
+/// `USE_INVARIANTS` specializes the search so dense callers retain
 /// their invariant-free hot path. Sparse digraphs enable vertex invariants;
 /// both specializations use the same search and pruning implementation.
 ///
@@ -444,21 +445,21 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
 
     stats.error_status_code = 0;
 
-    // Start main algorithm - using root pool index instead of TargetCellNode pointer
-    let backtrack_level: i32 = first_path_node_0::<USE_INVARIANTS, O>(
+    let mut frames = std::mem::take(&mut options.algorithm_context.search_frames);
+    let backtrack_level: i32 = search_tree::<USE_INVARIANTS, O>(
         graph,
         orbits,
         canonical_graph,
         labeling,
         partition,
-        1,
         number_of_cells,
-        None,
+        &mut frames,
         &mut options.algorithm_context,
         stats,
         graph_context,
         observer,
     );
+    options.algorithm_context.search_frames = frames;
 
     if backtrack_level == -(11) {
         stats.error_status_code = 4;
@@ -502,10 +503,345 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
     }
 }
 
-/// Processes one node along the first (leftmost) path of the search tree.
-/// `parent_node_index` indexes into `context.target_cell_node_pool`; returns
-/// the backtrack level.
-fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+/// What the search keeps about each node between the root and the current
+/// one. nauty recurses from node to child; here the nodes on the current path
+/// sit in a vector, so the depth of the tree, up to the graph order, is not
+/// limited by the call stack. The target cells are in the
+/// [`TargetCellNodePool`](crate::structs::target_cell::TargetCellNodePool).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SearchFrame {
+    number_of_cells: u32,
+    target_cell_index: i32,
+    target_cell_size: u32,
+    first_target_vertex: u32,
+    /// The vertex individualized in the child being visited.
+    target_vertex: u32,
+}
+
+/// Intersects the target cell at `level` with the last recorded minimum cell
+/// representatives, if an automorphism found below asked for it.
+#[inline]
+fn apply_short_prune(level: u32, context: &mut AlgorithmContext) {
+    if context.needs_short_prune {
+        context.needs_short_prune = false;
+        let words = context.words_per_vertex as usize;
+        let src_start = context.free_memory_pointer - words;
+        simd_ops::intersect_inplace(
+            context.target_cell_node_pool.cell_mut(level as usize),
+            &context.workspace[src_start..src_start + words],
+            words,
+        );
+    }
+}
+
+/// Moves from the node at `level` to its child that individualizes `vertex`.
+#[inline]
+fn descend(
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: u32,
+    target_cell_index: i32,
+    vertex: u32,
+    context: &mut AlgorithmContext,
+) {
+    individualize_vertex(
+        labeling,
+        partition,
+        level as i32 + 1,
+        target_cell_index,
+        vertex,
+        &mut context.active,
+        context.words_per_vertex,
+    );
+    context.fixed_points.set_bit(vertex as usize);
+}
+
+/// Searches the whole tree from the root and returns the backtrack level.
+/// This is nauty's `firstpathnode`: the first path is followed down to its
+/// terminal node, then its nodes are finished from the deepest up.
+fn search_tree<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+    graph: &[usize],
+    orbits: &mut [u32],
+    canonical_graph: &mut [usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    mut number_of_cells: u32,
+    frames: &mut Vec<SearchFrame>,
+    context: &mut AlgorithmContext,
+    stats_ptr: &mut Statistics,
+    graph_context: &mut GraphContext,
+    observer: &mut O,
+) -> i32 {
+    frames.clear();
+    let mut backtrack_level = loop {
+        let level = frames.len() as i32 + 1;
+        let mut frame = SearchFrame::default();
+        if let ControlFlow::Break(backtrack_level) = enter_first_path_node::<USE_INVARIANTS>(
+            graph,
+            orbits,
+            canonical_graph,
+            labeling,
+            partition,
+            level,
+            number_of_cells,
+            context,
+            stats_ptr,
+            graph_context,
+            &mut frame,
+        ) {
+            break backtrack_level;
+        }
+        // Every orbit is still a single vertex here, so the first child is
+        // always visited.
+        descend(
+            labeling,
+            partition,
+            level as u32,
+            frame.target_cell_index,
+            frame.target_vertex,
+            context,
+        );
+        context.coset_vertex = frame.target_vertex;
+        number_of_cells = frame.number_of_cells + 1;
+        frames.push(frame);
+    };
+    while let Some(frame) = frames.pop() {
+        let level = frames.len() as i32 + 1;
+        backtrack_level = finish_first_path_node::<USE_INVARIANTS, O>(
+            graph,
+            orbits,
+            canonical_graph,
+            labeling,
+            partition,
+            level,
+            backtrack_level,
+            frame,
+            frames,
+            context,
+            stats_ptr,
+            graph_context,
+            observer,
+        );
+    }
+    backtrack_level
+}
+
+/// Completes a first-path node whose first child returned `backtrack_level`:
+/// visits its other children, one per orbit, and reports the level.
+fn finish_first_path_node<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+    graph: &[usize],
+    orbits: &mut [u32],
+    canonical_graph: &mut [usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    level: i32,
+    mut backtrack_level: i32,
+    frame: SearchFrame,
+    frames: &mut Vec<SearchFrame>,
+    context: &mut AlgorithmContext,
+    stats_ptr: &mut Statistics,
+    graph_context: &mut GraphContext,
+    observer: &mut O,
+) -> i32 {
+    let SearchFrame {
+        number_of_cells,
+        target_cell_index,
+        target_cell_size,
+        first_target_vertex,
+        ..
+    } = frame;
+    context.gca_first_level = level as u32;
+    context.orbit_representative = first_target_vertex;
+    let mut child_count: u32 = 1;
+    let mut same_orbit_count: u32 = 0;
+    let mut target_vertex = first_target_vertex;
+    let mut visited = true;
+    loop {
+        if visited {
+            context.fixed_points.unset_bit(target_vertex as usize);
+            if backtrack_level < level {
+                return backtrack_level;
+            }
+            apply_short_prune(level as u32, context);
+            recover(partition, level as u32, context);
+        }
+        if orbits[target_vertex as usize] == first_target_vertex {
+            same_orbit_count += 1;
+        }
+        let Some(next) = context
+            .target_cell_node_pool
+            .cell_mut(level as usize)
+            .next_set_bit(target_vertex as usize + 1)
+        else {
+            break;
+        };
+        target_vertex = next as u32;
+        visited = orbits[next] == target_vertex;
+        if visited {
+            descend(
+                labeling,
+                partition,
+                level as u32,
+                target_cell_index,
+                target_vertex,
+                context,
+            );
+            context.coset_vertex = target_vertex;
+            backtrack_level = search_subtree::<USE_INVARIANTS, O>(
+                graph,
+                orbits,
+                canonical_graph,
+                labeling,
+                partition,
+                level as u32 + 1,
+                number_of_cells + 1,
+                frames,
+                context,
+                stats_ptr,
+                graph_context,
+                observer,
+            );
+            child_count += 1;
+        }
+    }
+
+    multiply(
+        &mut stats_ptr.group_size1,
+        &mut stats_ptr.group_size2,
+        same_orbit_count,
+    );
+    if same_orbit_count > 1 {
+        context.group_order_factors.push(same_orbit_count);
+    }
+
+    if target_cell_size == same_orbit_count && context.uniform_partition_depth == (level + 1) as u32
+    {
+        context.uniform_partition_depth -= 1;
+    }
+    if context.do_markers {
+        writemarker(
+            level as u32,
+            first_target_vertex as i32,
+            same_orbit_count,
+            target_cell_size,
+            stats_ptr.number_of_orbits,
+            number_of_cells,
+            context.number_of_vertices,
+            &mut context.outfile,
+        );
+    }
+
+    if O::ENABLED {
+        observer.level(first_target_vertex, same_orbit_count);
+    }
+    if let Some(procedure) = context.user_level_procedure {
+        procedure(
+            labeling,
+            partition,
+            level as u32,
+            orbits,
+            stats_ptr,
+            first_target_vertex,
+            same_orbit_count,
+            target_cell_size,
+            number_of_cells,
+            child_count,
+            context.number_of_vertices,
+        );
+    }
+    level - 1
+}
+
+/// Searches the subtree below a node off the first path, given by its level
+/// and number of cells, and returns the backtrack level. This is nauty's
+/// `othernode` with its recursion on `frames`; entries already there are kept.
+fn search_subtree<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+    graph: &[usize],
+    orbits: &mut [u32],
+    canonical_graph: &mut [usize],
+    labeling: &mut [u32],
+    partition: &mut [u32],
+    root_level: u32,
+    mut number_of_cells: u32,
+    frames: &mut Vec<SearchFrame>,
+    context: &mut AlgorithmContext,
+    stats_ptr: &mut Statistics,
+    graph_context: &mut GraphContext,
+    observer: &mut O,
+) -> i32 {
+    let bottom = frames.len();
+    let mut level = root_level;
+    loop {
+        let mut frame = SearchFrame::default();
+        let entered = enter_other_node::<USE_INVARIANTS, O>(
+            graph,
+            orbits,
+            canonical_graph,
+            labeling,
+            partition,
+            level,
+            number_of_cells,
+            context,
+            stats_ptr,
+            graph_context,
+            observer,
+            &mut frame,
+        );
+        if let ControlFlow::Break(mut backtrack_level) = entered {
+            // Climb to the nearest ancestor with a child left to visit.
+            loop {
+                if frames.len() == bottom {
+                    return backtrack_level;
+                }
+                frame = frames.pop().expect("frames above bottom");
+                level -= 1;
+                context.fixed_points.unset_bit(frame.target_vertex as usize);
+                if backtrack_level < level as i32 {
+                    continue;
+                }
+                apply_short_prune(level, context);
+                if frame.target_vertex == frame.first_target_vertex {
+                    let cell = context.target_cell_node_pool.cell_mut(level as usize);
+                    prune_by_generators(
+                        cell,
+                        &context.fixed_points,
+                        &context.workspace[..context.free_memory_pointer],
+                        context.words_per_vertex,
+                    );
+                    if context.use_schreier_sims {
+                        context.schreiersims.prune_set(&context.fixed_points, cell);
+                    }
+                }
+                recover(partition, level, context);
+                let next = context
+                    .target_cell_node_pool
+                    .cell_mut(level as usize)
+                    .next_set_bit(frame.target_vertex as usize + 1);
+                if let Some(next) = next {
+                    frame.target_vertex = next as u32;
+                    break;
+                }
+                backtrack_level = level as i32 - 1;
+            }
+        }
+        descend(
+            labeling,
+            partition,
+            level,
+            frame.target_cell_index,
+            frame.target_vertex,
+            context,
+        );
+        number_of_cells = frame.number_of_cells + 1;
+        level += 1;
+        frames.push(frame);
+    }
+}
+
+/// Refines a node on the first (leftmost) path of the search tree and picks
+/// its target cell. Breaks with the backtrack level at the terminal node,
+/// or when the search is stopped.
+fn enter_first_path_node<const USE_INVARIANTS: bool>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -513,48 +849,19 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     partition: &mut [u32],
     level: i32,
     mut number_of_cells: u32,
-    parent_node_index: Option<usize>,
     context: &mut AlgorithmContext,
     stats_ptr: &mut Statistics,
     graph_context: &mut GraphContext,
-    observer: &mut O,
-) -> i32 {
-    let mut target_vertex: Option<usize>;
-
-    let mut same_orbit_count: u32;
-    let mut backtrack_level: i32;
+    frame: &mut SearchFrame,
+) -> ControlFlow<i32> {
     let mut target_cell_size: u32 = 0;
     let mut target_cell_index: i32;
-    let mut child_count: u32 = 0;
     let mut quick_invariant: u32 = 0;
     let mut hash_code: u32 = 0;
 
-    // Get or allocate node using pure Rust TargetCellNodePool
-    let current_node_index = {
-        // Check if we have a next node from parent
-        let existing_index = if let Some(parent_idx) = parent_node_index {
-            context.target_cell_node_pool.get_next_index(parent_idx)
-        } else {
-            None
-        };
-
-        if let Some(existing_idx) = existing_index {
-            existing_idx
-        } else {
-            // Allocate new node
-            let new_index = context
-                .target_cell_node_pool
-                .allocate_node(context.words_per_vertex as usize);
-
-            // Link to parent if we have one
-            if let Some(parent_idx) = parent_node_index {
-                context
-                    .target_cell_node_pool
-                    .link_nodes(parent_idx, new_index);
-            }
-            new_index
-        }
-    };
+    context
+        .target_cell_node_pool
+        .ensure_level(level as usize, context.words_per_vertex as usize);
 
     stats_ptr.number_of_nodes += 1;
 
@@ -602,19 +909,12 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
 
     target_cell_index = -(1);
     if number_of_cells != context.number_of_vertices {
-        // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe {
-            context
-                .target_cell_node_pool
-                .get_node_unchecked_mut(current_node_index)
-        };
-
         select_target_cell(
             graph,
             labeling,
             partition,
             level,
-            &mut target_cell.cell_data,
+            context.target_cell_node_pool.cell_mut(level as usize),
             &mut target_cell_size,
             &mut target_cell_index,
             context.target_cell_level,
@@ -684,14 +984,14 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
                 context.number_of_vertices,
             ) != 0
             {
-                return -(11);
+                return ControlFlow::Break(-(11));
             }
         }
-        return level - 1;
+        return ControlFlow::Break(level - 1);
     }
 
     if kill_requested() {
-        return -(12);
+        return ControlFlow::Break(-(12));
     }
 
     if context.first_nontrivial_level >= level as u32
@@ -705,153 +1005,29 @@ fn first_path_node_0<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         context.first_nontrivial_level = level as u32 + 1;
     }
 
-    same_orbit_count = 0;
-    // SAFETY: current_node_index was just allocated/retrieved from the pool
-    let target_cell = unsafe {
-        context
-            .target_cell_node_pool
-            .get_node_unchecked_mut(current_node_index)
+    // A partition that is not discrete has a nonempty target cell.
+    let first_target_vertex = context
+        .target_cell_node_pool
+        .cell_mut(level as usize)
+        .next_set_bit(0)
+        .expect("target cell of a nondiscrete partition is empty")
+        as u32;
+    *frame = SearchFrame {
+        number_of_cells,
+        target_cell_index,
+        target_cell_size,
+        first_target_vertex,
+        target_vertex: first_target_vertex,
     };
-    target_vertex = target_cell.cell_data.next_set_bit(0);
-    let first_target_vertex: Option<usize> = target_vertex;
-    while let Some(target_vertex_value) = target_vertex {
-        if orbits[target_vertex_value] == target_vertex_value as u32 {
-            individualize_vertex(
-                labeling,
-                partition,
-                level + 1,
-                target_cell_index,
-                target_vertex_value as u32,
-                &mut context.active,
-                context.words_per_vertex,
-            );
-            context.fixed_points.set_bit(target_vertex_value);
-            context.coset_vertex = target_vertex_value as u32;
-            if target_vertex == first_target_vertex {
-                backtrack_level = first_path_node_0::<USE_INVARIANTS, O>(
-                    graph,
-                    orbits,
-                    canonical_graph,
-                    labeling,
-                    partition,
-                    level + 1,
-                    number_of_cells + 1,
-                    Some(current_node_index),
-                    context,
-                    stats_ptr,
-                    graph_context,
-                    observer,
-                );
-                child_count = 1;
-                context.gca_first_level = level as u32;
-                context.orbit_representative = first_target_vertex.unwrap() as u32;
-            } else {
-                backtrack_level = othernode0_rust::<USE_INVARIANTS, O>(
-                    graph,
-                    orbits,
-                    canonical_graph,
-                    labeling,
-                    partition,
-                    level as u32 + 1,
-                    number_of_cells + 1,
-                    Some(current_node_index),
-                    context,
-                    stats_ptr,
-                    graph_context,
-                    observer,
-                );
-                child_count += 1;
-            }
-            context.fixed_points.unset_bit(target_vertex_value);
-            if backtrack_level < level {
-                return backtrack_level;
-            }
-            if context.needs_short_prune {
-                context.needs_short_prune = false;
-                let words = context.words_per_vertex as usize;
-                let src_start = context.free_memory_pointer - words;
-                // SAFETY: current_node_index was just allocated/retrieved from the pool
-                let target_cell = unsafe {
-                    context
-                        .target_cell_node_pool
-                        .get_node_unchecked_mut(current_node_index)
-                };
-                simd_ops::intersect_inplace(
-                    &mut target_cell.cell_data,
-                    &context.workspace[src_start..src_start + words],
-                    words,
-                );
-            }
-            recover(partition, level as u32, context);
-        }
-        if orbits[target_vertex_value] == first_target_vertex.unwrap() as u32 {
-            same_orbit_count += 1;
-        }
-        // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe {
-            context
-                .target_cell_node_pool
-                .get_node_unchecked_mut(current_node_index)
-        };
-        target_vertex = target_cell.cell_data.next_set_bit(target_vertex_value + 1);
-    }
-
-    multiply(
-        &mut stats_ptr.group_size1,
-        &mut stats_ptr.group_size2,
-        same_orbit_count,
-    );
-    if same_orbit_count > 1 {
-        context.group_order_factors.push(same_orbit_count);
-    }
-
-    if target_cell_size == same_orbit_count && context.uniform_partition_depth == (level + 1) as u32
-    {
-        context.uniform_partition_depth -= 1;
-    }
-    if context.do_markers {
-        writemarker(
-            level as u32,
-            match first_target_vertex {
-                Some(vertex) => vertex as i32,
-                None => -1,
-            },
-            same_orbit_count,
-            target_cell_size,
-            stats_ptr.number_of_orbits,
-            number_of_cells,
-            context.number_of_vertices,
-            &mut context.outfile,
-        );
-    }
-
-    if O::ENABLED {
-        if let Some(vertex) = first_target_vertex {
-            observer.level(vertex as u32, same_orbit_count);
-        }
-    }
-    if let Some(procedure) = context.user_level_procedure {
-        procedure(
-            labeling,
-            partition,
-            level as u32,
-            orbits,
-            stats_ptr,
-            first_target_vertex.unwrap() as u32,
-            same_orbit_count,
-            target_cell_size,
-            number_of_cells,
-            child_count,
-            context.number_of_vertices,
-        );
-    }
-    level - 1
+    ControlFlow::Continue(())
 }
 
-/// Processes a node off the first path — same shape as `first_path_node_0`, but
-/// this branch of the tree isn't guaranteed canonical yet, so it runs the
-/// automorphism/pruning checks that the first path skips.
-fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
+/// Processes a node off the first path — same shape as `enter_first_path_node`,
+/// but this branch of the tree isn't guaranteed canonical yet, so it runs the
+/// automorphism/pruning checks that the first path skips. Breaks with the
+/// backtrack level if the node has no children to visit.
+#[inline(always)]
+fn enter_other_node<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     graph: &[usize],
     orbits: &mut [u32],
     canonical_graph: &mut [usize],
@@ -859,50 +1035,23 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
     partition: &mut [u32],
     level: u32,
     mut number_of_cells: u32,
-    parent_node_index: Option<usize>,
     context: &mut AlgorithmContext,
     stats_ptr: &mut Statistics,
     graph_context: &mut GraphContext,
     observer: &mut O,
-) -> i32 {
-    let mut target_vertex: Option<usize>;
-
+    frame: &mut SearchFrame,
+) -> ControlFlow<i32> {
     let mut hash_code: u32 = 0;
-    let mut backtrack_level: i32;
     let mut target_cell_size: u32 = 0;
     let mut target_cell_index: i32;
     let mut quick_invariant: u32 = 0;
 
-    // Get or allocate node using pure Rust TargetCellNodePool
-    let current_node_index = {
-        // Check if we have a next node from parent
-        let existing_index = if let Some(parent_idx) = parent_node_index {
-            context.target_cell_node_pool.get_next_index(parent_idx)
-        } else {
-            None
-        };
-
-        if let Some(existing_idx) = existing_index {
-            existing_idx
-        } else {
-            // Allocate new node
-            let new_index = context
-                .target_cell_node_pool
-                .allocate_node(context.words_per_vertex as usize);
-
-            // Link to parent if we have one
-            if let Some(parent_idx) = parent_node_index {
-                context
-                    .target_cell_node_pool
-                    .link_nodes(parent_idx, new_index);
-            }
-
-            new_index
-        }
-    };
+    context
+        .target_cell_node_pool
+        .ensure_level(level as usize, context.words_per_vertex as usize);
 
     if kill_requested() {
-        return -(12);
+        return ControlFlow::Break(-(12));
     }
 
     stats_ptr.number_of_nodes += 1;
@@ -970,18 +1119,12 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
             || context.get_canonical && context.canonical_comparison >= 0)
     {
         if !context.get_canonical || context.canonical_comparison < 0 {
-            // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe {
-                context
-                    .target_cell_node_pool
-                    .get_node_unchecked_mut(current_node_index)
-            };
             select_target_cell(
                 graph,
                 labeling,
                 partition,
                 level as i32,
-                &mut target_cell.cell_data,
+                context.target_cell_node_pool.cell_mut(level as usize),
                 &mut target_cell_size,
                 &mut target_cell_index,
                 context.target_cell_level,
@@ -996,18 +1139,12 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
                 context.first_path_match_level = level - 1;
             }
         } else {
-            // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe {
-                context
-                    .target_cell_node_pool
-                    .get_node_unchecked_mut(current_node_index)
-            };
             select_target_cell(
                 graph,
                 labeling,
                 partition,
                 level as i32,
-                &mut target_cell.cell_data,
+                context.target_cell_node_pool.cell_mut(level as usize),
                 &mut target_cell_size,
                 &mut target_cell_index,
                 context.target_cell_level,
@@ -1037,7 +1174,7 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         );
     }
 
-    backtrack_level = processnode::<O>(
+    let backtrack_level = processnode::<O>(
         graph,
         orbits,
         canonical_graph,
@@ -1051,25 +1188,10 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         observer,
     );
     if backtrack_level < level as i32 {
-        return backtrack_level;
+        return ControlFlow::Break(backtrack_level);
     }
 
-    if context.needs_short_prune {
-        context.needs_short_prune = false;
-        let words = context.words_per_vertex as usize;
-        let src_start = context.free_memory_pointer - words;
-        // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe {
-            context
-                .target_cell_node_pool
-                .get_node_unchecked_mut(current_node_index)
-        };
-        simd_ops::intersect_inplace(
-            &mut target_cell.cell_data,
-            &context.workspace[src_start..src_start + words],
-            words,
-        );
-    }
+    apply_short_prune(level, context);
 
     if !(context.dispatch.cheap_automorphism_check).expect("non-null function pointer")(
         partition,
@@ -1080,94 +1202,23 @@ fn othernode0_rust<const USE_INVARIANTS: bool, O: AutomorphismObserver>(
         context.first_nontrivial_level = level + 1;
     }
 
-    // SAFETY: current_node_index was just allocated/retrieved from the pool
-    let target_cell = unsafe {
-        context
-            .target_cell_node_pool
-            .get_node_unchecked_mut(current_node_index)
+    // Pruning can have emptied the cell.
+    let Some(first_target_vertex) = context
+        .target_cell_node_pool
+        .cell_mut(level as usize)
+        .next_set_bit(0)
+    else {
+        return ControlFlow::Break(level as i32 - 1);
     };
-    target_vertex = target_cell.cell_data.next_set_bit(0);
-    let first_target_vertex: Option<usize> = target_vertex;
-    while let Some(target_vertex_value) = target_vertex {
-        individualize_vertex(
-            labeling,
-            partition,
-            level as i32 + 1,
-            target_cell_index,
-            target_vertex_value as u32,
-            &mut context.active,
-            context.words_per_vertex,
-        );
-        context.fixed_points.set_bit(target_vertex_value);
-        backtrack_level = othernode0_rust::<USE_INVARIANTS, O>(
-            graph,
-            orbits,
-            canonical_graph,
-            labeling,
-            partition,
-            level + 1,
-            number_of_cells + 1,
-            Some(current_node_index),
-            context,
-            stats_ptr,
-            graph_context,
-            observer,
-        );
-        context.fixed_points.unset_bit(target_vertex_value);
-        if backtrack_level < level as i32 {
-            return backtrack_level;
-        }
-        if context.needs_short_prune {
-            context.needs_short_prune = false;
-            let words = context.words_per_vertex as usize;
-            let src_start = context.free_memory_pointer - words;
-            // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe {
-                context
-                    .target_cell_node_pool
-                    .get_node_unchecked_mut(current_node_index)
-            };
-            simd_ops::intersect_inplace(
-                &mut target_cell.cell_data,
-                &context.workspace[src_start..src_start + words],
-                words,
-            );
-        }
-        if target_vertex == first_target_vertex {
-            // SAFETY: current_node_index was just allocated/retrieved from the pool
-            let target_cell = unsafe {
-                context
-                    .target_cell_node_pool
-                    .get_node_unchecked_mut(current_node_index)
-            };
-            prune_by_generators(
-                &mut target_cell.cell_data,
-                &context.fixed_points,
-                &context.workspace[..context.free_memory_pointer],
-                context.words_per_vertex,
-            );
-            if context.use_schreier_sims {
-                // SAFETY: current_node_index was just allocated/retrieved from the pool
-                let target_cell = unsafe {
-                    context
-                        .target_cell_node_pool
-                        .get_node_unchecked_mut(current_node_index)
-                };
-                context
-                    .schreiersims
-                    .prune_set(&context.fixed_points, &mut target_cell.cell_data);
-            }
-        }
-        recover(partition, level, context);
-        // SAFETY: current_node_index was just allocated/retrieved from the pool
-        let target_cell = unsafe {
-            context
-                .target_cell_node_pool
-                .get_node_unchecked_mut(current_node_index)
-        };
-        target_vertex = target_cell.cell_data.next_set_bit(target_vertex_value + 1);
-    }
-    (level - 1) as i32
+    let first_target_vertex = first_target_vertex as u32;
+    *frame = SearchFrame {
+        number_of_cells,
+        target_cell_index,
+        target_cell_size,
+        first_target_vertex,
+        target_vertex: first_target_vertex,
+    };
+    ControlFlow::Continue(())
 }
 
 /// Records the labeling at the first terminal node reached — becomes the
