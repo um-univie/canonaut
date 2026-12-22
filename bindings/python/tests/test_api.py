@@ -1032,6 +1032,76 @@ class TestIndexing(unittest.TestCase):
         self.assertEqual(canonaut.canonize(g), canonaut.canonize([(0, 1), (1, 2)]))
 
 
+class TestReviewedInputs(unittest.TestCase):
+    """Colors that must follow their vertex or edge, and sizes at the limits."""
+
+    def test_graph_colors_follow_the_graph_not_nodes(self):
+        g = canonaut.Graph(3, [(0, 1)], colors=["a", "b", "c"])
+        for nodes in itertools.permutations(range(3)):
+            self.assertEqual(canonaut.canonize(g, nodes=nodes), canonaut.canonize(g))
+            self.assertTrue(canonaut.are_isomorphic(g, g, nodes2=nodes))
+
+    def test_colors_argument_still_follows_nodes(self):
+        g = canonaut.Graph(3, [(0, 1)], colors=["a", "b", "c"])
+        self.assertEqual(canonaut.canonize(g, nodes=[2, 1, 0], colors=["c", "b", "a"]), canonaut.canonize(g))
+
+    def test_multigraph_edge_colors_keep_parallel_edges(self):
+        nx = _networkx_or_skip(self)
+        double = nx.MultiGraph([(0, 1), (0, 1)])
+        single = nx.MultiGraph([(0, 1)])
+        colors = {(0, 1): "a"}
+        self.assertFalse(
+            canonaut.are_isomorphic(double, single, edge_colors1=colors, edge_colors2=colors)
+        )
+        first = canonaut.canonize(double, edge_colors=[1, 2])
+        self.assertEqual(first, canonaut.canonize(double, edge_colors=[2, 1]))
+        self.assertNotEqual(first, canonaut.canonize(double, edge_colors=[2, 2]))
+        self.assertEqual(first.canonical_edge_colors, [(1, 2)])
+        self.assertEqual(canonaut.canonize(double, edge_colors={}).canonical_edge_colors, [(None, None)])
+        named = nx.MultiGraph()
+        named.add_edge(0, 1, kind=2)
+        named.add_edge(1, 0, kind=1)
+        self.assertEqual(canonaut.canonize(named, edge_colors="kind"), first)
+        arcs = nx.MultiDiGraph([(0, 1), (1, 0)])
+        self.assertEqual(
+            sorted(canonaut.canonize(arcs, edge_colors=[1, 2]).canonical_edge_colors), [(1,), (2,)]
+        )
+
+    def test_overwritten_edge_colors_leave_no_trace(self):
+        self.assertTrue(
+            canonaut.are_isomorphic([(0, 1), (1, 0)], [(0, 1)], edge_colors1=[1, 2], edge_colors2=[2])
+        )
+        self.assertFalse(
+            canonaut.are_isomorphic(
+                [(0, 1), (1, 0)], [(0, 1)], edge_colors1=[1, 2], edge_colors2=[2], directed=True
+            )
+        )
+
+    def test_elements_of_groups_beyond_128_bits(self):
+        group = canonaut.automorphism_group([(0, i) for i in range(1, 41)])
+        self.assertEqual(group.order, math.factorial(40))
+        for element in (group[-1], group[group.order - 1], group[2**128], group.random(random.Random(1))):
+            self.assertIn(element, group)
+        self.assertNotEqual(group[2**128], group[2**128 + 1])
+        self.assertIsNone(group.raw.element(group.order))
+        with self.assertRaises(IndexError):
+            group[group.order]
+        with self.assertRaises(ValueError):
+            group.raw.element(-1)
+
+    def test_large_edge_colored_star(self):
+        star = [(0, i) for i in range(1, 1001)]
+        result = canonaut.canonize(star, edge_colors=[1] * 1000)
+        self.assertEqual(result.group_order, math.factorial(1000))
+        self.assertEqual(result.num_orbits, 2)
+
+    def test_short_record_with_a_huge_order(self):
+        with self.assertRaisesRegex(ValueError, "supported limit"):
+            canonaut.decode(":~~@?????")
+        with self.assertRaisesRegex(ValueError, "line 2"):
+            list(canonaut.read_graphs(b"Bw\n:~~@?????\n"))
+
+
 class TestDocstrings(unittest.TestCase):
     def test_module_examples(self):
         for module in (_graph, _group, _hypergraph):

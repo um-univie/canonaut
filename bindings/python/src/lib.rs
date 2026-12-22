@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use canonaut::{
-    edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph},
+    edge_colored::{EdgeColoredAutomorphisms, EdgeColoredCanonizer, EdgeColoredGraph},
     enumerate::{EnumerateOptions, GraphEnumerator},
     graph6::{self, Record, parse_graph6, write_graph6},
     group::PermutationGroup,
@@ -1028,18 +1028,20 @@ fn canonize_edge_colored_one(
 ) -> PyResult<CanonResult> {
     let graph = edge_colored_graph(n, edges, directed, colors)?;
     let mut canonizer = EdgeColoredCanonizer::new();
-    let canonical = canonizer.canonize(&graph);
-    let group = canonizer.automorphism_group(&graph);
-    let orbits = orbit_representatives(n, &group);
+    let EdgeColoredAutomorphisms {
+        canonical,
+        generators,
+        orbits,
+        group_order_factors,
+    } = canonizer.canonize_with_automorphisms(&graph);
     let mut num_orbits = 0;
     for (v, &representative) in orbits.iter().enumerate() {
         num_orbits += u32::from(representative as usize == v);
     }
-    let orbit_lengths = group.orbit_lengths();
-    // |Aut| as mantissa * 10^exponent from the stabilizer chain.
-    let log10: f64 = orbit_lengths
+    // |Aut| as mantissa * 10^exponent.
+    let log10: f64 = group_order_factors
         .iter()
-        .map(|&length| (length as f64).log10())
+        .map(|&factor| f64::from(factor).log10())
         .sum();
     let exponent = log10.floor().max(0.0);
     let (canonical_edges, canonical_edge_colors): (Vec<_>, Vec<_>) = canonical
@@ -1053,13 +1055,10 @@ fn canonize_edge_colored_one(
         canonical_edges,
         group_size1: 10f64.powf(log10 - exponent),
         group_size2: exponent as u32,
-        num_generators: group.generators().len() as u32,
+        num_generators: generators.len() as u32,
         num_orbits,
-        generators_flat: group.generators().concat(),
-        group_order_factors: orbit_lengths
-            .into_iter()
-            .map(|length| length as u64)
-            .collect(),
+        generators_flat: generators.concat(),
+        group_order_factors: group_order_factors.into_iter().map(u64::from).collect(),
         canonical_words: Vec::new(),
         n,
         m: words_needed(n),
@@ -1094,14 +1093,8 @@ fn automorphism_group_order_edge_colored<'py>(
     colors: Option<Vec<u32>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let graph = edge_colored_graph(n, &edges, directed, colors)?;
-    let group = EdgeColoredCanonizer::new().automorphism_group(&graph);
-    exact_product(
-        py,
-        group
-            .orbit_lengths()
-            .into_iter()
-            .map(|length| length as u64),
-    )
+    let result = EdgeColoredCanonizer::new().canonize_with_automorphisms(&graph);
+    exact_product(py, result.group_order_factors.into_iter().map(u64::from))
 }
 
 /// One graph for `canonize_many`: order, edges, directedness, optional
@@ -1346,9 +1339,29 @@ impl PyPermutationGroup {
     }
 
     /// The element at ``index`` (below the order) in a fixed enumeration
-    /// order, the identity first; ``None`` past the end.
-    fn element(&self, index: u128) -> Option<Vec<u32>> {
-        self.group.element(index)
+    /// order, the identity first; ``None`` past the end. The index can be
+    /// arbitrarily large.
+    fn element(&self, index: &Bound<'_, PyInt>) -> PyResult<Option<Vec<u32>>> {
+        if index.lt(0)? {
+            return Err(PyValueError::new_err("index must not be negative"));
+        }
+        if let Ok(index) = index.extract::<u128>() {
+            return Ok(self.group.element(index));
+        }
+        // Beyond 128 bits: split off one digit per chain level.
+        let mut rest = index.as_any().clone();
+        let mut digits = Vec::new();
+        for length in self.group.orbit_lengths() {
+            let (quotient, digit) = rest
+                .divmod(length)?
+                .extract::<(Bound<'_, PyAny>, usize)>()?;
+            digits.push(digit);
+            rest = quotient;
+        }
+        if !rest.eq(0)? {
+            return Ok(None);
+        }
+        Ok(self.group.element_from_digits(&digits))
     }
 }
 
@@ -1453,11 +1466,17 @@ type ParsedRecord = (usize, Vec<(usize, usize)>, bool, &'static str);
 /// tuple[int, list[tuple[int, int]], bool, str]
 ///     ``(n, edges, directed, format)``. Undirected edges have ``u <= v``;
 ///     loops can appear in sparse6 and digraph6 records.
+///
+/// Raises
+/// ------
+/// ValueError
+///     If the record is invalid, or is sparse6 and names more than 2**20
+///     vertices without an edge list of at least that many bits.
 #[pyfunction]
 fn parse_record(record: &[u8]) -> PyResult<ParsedRecord> {
     let record = record.trim_ascii_end();
-    let parsed =
-        graph6::parse_record(record).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let parsed = graph6::parse_record_limited(record, graph6::UNTRUSTED_ORDER_LIMIT)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
     Ok(match parsed {
         Record::Graph6(graph) => (
             graph.number_of_vertices(),

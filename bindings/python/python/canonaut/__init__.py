@@ -257,20 +257,19 @@ class _Prepared:
 
 def _resolve_edge_colors(edge_colors, edges, edge_idx, directed, multigraph):
     """(u, v, color id) triples, the sorted palette of color tokens and the
-    value of each id, or (None, None, None) for a plain graph."""
+    value of each id, or (None, None, None) for a plain graph.
+
+    Each pair gets one triple: a pair listed again keeps its last color,
+    except in a multigraph, where its color is the tuple of all of them."""
     if edge_colors is None and not multigraph:
         return None, None, None
+    # (u, v) and (v, u) are the same pair unless directed.
+    pairs = edge_idx if directed else [(u, v) if u <= v else (v, u) for u, v in edge_idx]
     if edge_colors is None:
-        # Multiplicity of each pair, counting (u, v) and (v, u) together
-        # unless directed.
-        counts = {}
-        for u, v in edge_idx:
-            key = (u, v) if directed or u <= v else (v, u)
-            counts[key] = counts.get(key, 0) + 1
-        pairs = list(counts)
-        raw_values = [counts[pair] for pair in pairs]
+        by_pair = {}
+        for pair in pairs:
+            by_pair[pair] = by_pair.get(pair, 0) + 1
     else:
-        pairs = edge_idx
         if hasattr(edge_colors, "get"):
             raw_values = []
             for u, v in edges:
@@ -285,6 +284,14 @@ def _resolve_edge_colors(edge_colors, edges, edge_idx, directed, multigraph):
                     f"edge_colors has length {len(raw_values)} but there are "
                     f"{len(edges)} edges"
                 )
+        if multigraph:
+            groups = {}
+            for pair, value in zip(pairs, raw_values):
+                groups.setdefault(pair, []).append(None if value is _UNCOLORED else value)
+            by_pair = {pair: _parallel_color(values) for pair, values in groups.items()}
+        else:
+            by_pair = dict(zip(pairs, raw_values))
+    raw_values = by_pair.values()
     tokens = {}
     for value in raw_values:
         if value not in tokens:
@@ -294,7 +301,7 @@ def _resolve_edge_colors(edge_colors, edges, edge_idx, directed, multigraph):
     values = [None] * len(palette)
     for value, token in tokens.items():
         values[ids[token]] = None if value is _UNCOLORED else value
-    triples = [(u, v, ids[tokens[value]]) for (u, v), value in zip(pairs, raw_values)]
+    triples = [(u, v, ids[tokens[value]]) for (u, v), value in by_pair.items()]
     return triples, palette, values
 
 
@@ -309,6 +316,12 @@ def _node_attribute_colors(graph, attribute):
         ) from None
 
 
+def _parallel_color(values):
+    """The color of a pair of vertices from those of its parallel edges: the
+    multiset of the values, as a tuple in a canonical order."""
+    return tuple(sorted(values, key=_encode_color))
+
+
 def _edge_attribute_colors(graph, attribute, directed, multigraph):
     edges = getattr(graph, "edges", None)
     try:
@@ -320,18 +333,13 @@ def _edge_attribute_colors(graph, attribute, directed, multigraph):
         ) from None
     if not multigraph:
         return {(u, v): value for u, v, value in triples}
-    # Parallel edges: the pair's color is the multiset of their values, as a
-    # tuple in a canonical order.
     groups = {}
     for u, v, value in triples:
         key = (u, v)
         if not directed and key not in groups and (v, u) in groups:
             key = (v, u)
         groups.setdefault(key, []).append(value)
-    return {
-        pair: tuple(sorted(values, key=lambda value: _encode_color(value)))
-        for pair, values in groups.items()
-    }
+    return {pair: _parallel_color(values) for pair, values in groups.items()}
 
 
 _NETWORKX_TYPES = {}
@@ -371,11 +379,14 @@ def _prepare(graph, nodes, colors, directed, edge_colors=None):
         if isinstance(colors, str) or isinstance(edge_colors, str):
             raise TypeError("a Graph has no named attributes; pass the colors themselves")
         edges = graph._edges
-        if nodes is None:
-            nodes = graph.nodes()
         directed = graph.directed
         if colors is None:
             colors = graph.colors
+            if colors is not None and nodes is not None:
+                # They follow the graph's own vertex order, not `nodes`.
+                colors = dict(enumerate(colors))
+        if nodes is None:
+            nodes = graph.nodes()
         if edge_colors is None:
             edge_colors = graph.edge_colors
     else:
@@ -717,8 +728,9 @@ def canonize(
         (either orientation for undirected graphs), edges not present get an
         implicit shared color. As a sequence: one color per edge, aligned
         with the edges. As a string: the name of an edge attribute of a
-        networkx-like graph; on a multigraph, a pair's color is then the
-        tuple of its parallel edges' values. Colors take the same values as
+        networkx-like graph. On a multigraph, a pair's color is the tuple of
+        its parallel edges' colors, in a fixed order; in any other input, a
+        pair listed twice keeps its last color. Colors take the same values as
         vertex colors and are fixed labels across graphs. Automorphisms and
         isomorphisms preserve edge colors; ``canonical_edge_colors`` lists
         them for the canonical form. Uses nauty's layering method on the

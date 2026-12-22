@@ -238,8 +238,8 @@ canonaut.canonize(
 `edge_colors` is a dict `{(u, v): color}` or a list aligned with the edges.
 For networkx graphs, `colors` and `edge_colors` can name an attribute
 instead: `canonize(molecule, colors="element", edge_colors="order")`. On a
-multigraph, a named edge attribute gives each pair the tuple of its parallel
-edges' values.
+multigraph, each pair's color is the tuple of its parallel edges' colors, in a
+fixed order.
 Automorphisms and isomorphisms preserve edge colors, and
 `canonical_edge_colors` gives the color of each canonical edge. A
 `networkx.MultiGraph` or `MultiDiGraph` uses each edge's multiplicity as its
