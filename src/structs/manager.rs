@@ -50,6 +50,8 @@ pub(crate) struct AlgorithmContext {
     pub invariant_argument: u32,
     /// Bump-allocator pool for target-cell node lists.
     pub target_cell_node_pool: TargetCellNodePool,
+    /// The current path of the search; kept to reuse its allocation.
+    pub search_frames: Vec<crate::search::SearchFrame>,
 
     // ---- user callbacks ----
     /// Called at each search-tree node before refinement.
