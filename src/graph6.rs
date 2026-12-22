@@ -1251,7 +1251,8 @@ mod tests {
     /// The limit never rejects a graph without isolated vertices.
     #[test]
     fn covered_vertices_are_accepted_at_any_limit() {
-        for n in 2..300 {
+        // Miri interprets every step, so it checks only the smaller orders.
+        for n in 2..if cfg!(miri) { 12 } else { 300 } {
             let matching: Vec<_> = (0..n / 2).map(|i| (2 * i, 2 * i + 1)).collect();
             let far: Vec<_> = (0..n / 2).map(|i| (i, n - 1 - i)).collect();
             let star: Vec<_> = (1..n).map(|v| (0, v)).collect();
