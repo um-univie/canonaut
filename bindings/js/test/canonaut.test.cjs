@@ -45,7 +45,7 @@ test('edge colours and parallel edges', () => {
   const a = canonaut.canonize(3, [[0, 1], [1, 2]], { edgeColors: [2, 1] });
   const b = canonaut.canonize(3, [[0, 1], [1, 2]], { edgeColors: [1, 2] });
   assert.strictEqual(a.canonicalKey, b.canonicalKey);
-  assert.deepStrictEqual(Array.from(a.canonicalEdgeColors).sort(), [1, 2]);
+  assert.deepStrictEqual(Array.from(a.canonicalEdgeColors).sort(), [1, 1, 2, 2]);
   assert.strictEqual(a.groupOrder, 1n);
   assert.strictEqual(canonaut.canonize(4, cycle(4), { edgeColors: [1, 2, 1, 2] }).groupOrder, 4n);
   assert.notStrictEqual(
@@ -103,4 +103,62 @@ test('bad input raises', () => {
   assert.throws(() => canonaut.areIsomorphic(2, [[0, 1]], 2, [[0, 1]], { edgeColors: [1] }), /takes no colours/);
   assert.throws(() => canonaut.toGraph6(2, [[1, 1]]), /loops/);
   assert.throws(() => canonaut.parseGraphs('Bw\n!!!\n'), /line 2/);
+});
+
+test('canonical edges list both orientations with and without edge colours', () => {
+  const pairs = (r) => {
+    const flat = Array.from(r.canonicalEdges);
+    return flat.filter((_, i) => i % 2 === 0).map((u, i) => [u, flat[2 * i + 1]]);
+  };
+  assert.deepStrictEqual(pairs(canonaut.canonize(2, [[0, 1]])), [[0, 1], [1, 0]]);
+  const coloured = canonaut.canonize(3, [[0, 1], [1, 2], [2, 2]], { edgeColors: [5, 6, 7] });
+  const edges = pairs(coloured);
+  assert.strictEqual(edges.length, 5);
+  const colourOf = new Map(edges.map((e, i) => [e.join(), coloured.canonicalEdgeColors[i]]));
+  for (const [u, v] of edges) assert.strictEqual(colourOf.get(`${u},${v}`), colourOf.get(`${v},${u}`));
+  const arc = canonaut.canonize(2, [[0, 1]], { directed: true, edgeColors: [1] });
+  assert.strictEqual(arc.canonicalEdges.length, 2);
+  // Keys stored by 1.3.0 stay valid.
+  assert.strictEqual(canonaut.canonize(2, [[0, 1]], { edgeColors: [1] }).canonicalKey, 'ce:2:0,1::1');
+});
+
+test('a large edge-coloured star is canonized in one search', () => {
+  const star = Array.from({ length: 400 }, (_, i) => [0, i + 1]);
+  const start = performance.now();
+  const r = canonaut.canonize(401, star, { edgeColors: star.map(() => 1) });
+  assert.ok(performance.now() - start < 5000);
+  assert.strictEqual(r.numOrbits, 2);
+  assert.strictEqual(r.groupOrder, canonaut.canonize(401, star).groupOrder);
+});
+
+test('vertex counts are checked', () => {
+  const calls = [
+    (n) => canonaut.canonize(n, []),
+    (n) => canonaut.areIsomorphic(n, [], 1, []),
+    (n) => canonaut.areIsomorphic(1, [], n, []),
+    (n) => canonaut.automorphismGroupOrder(n, []),
+    (n) => canonaut.toGraph6(n, []),
+    (n) => canonaut.toSparse6(n, []),
+    (n) => canonaut.toDigraph6(n, []),
+    (n) => canonaut.countGraphs(n),
+    (n) => canonaut.enumerateGraphs(n),
+  ];
+  for (const call of calls) {
+    for (const n of [2.5, NaN, -1, Infinity, '3', undefined, null]) {
+      assert.throws(() => call(n), /number of vertices must be a non-negative integer/);
+    }
+    assert.throws(() => call(2 ** 32), /not below/);
+  }
+  for (const backend of ['auto', 'dense', 'sparse']) {
+    assert.throws(() => canonaut.canonize(2 ** 30, [], { backend }), /does not fit/);
+  }
+  assert.throws(() => canonaut.toGraph6(2 ** 20, []), /does not fit/);
+  assert.throws(() => canonaut.toSparse6(2 ** 30, []), /does not fit/);
+  // The module still works.
+  assert.strictEqual(canonaut.canonize(0, []).groupOrder, 1n);
+});
+
+test('short sparse6 records with huge orders are errors', () => {
+  assert.throws(() => canonaut.parseGraphs('Bw\n:~~@?????'), /line 2.*supported limit/);
+  assert.throws(() => canonaut.parseGraphs(':~~C?????'), /line 1.*supported limit/);
 });

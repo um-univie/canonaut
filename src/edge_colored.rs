@@ -32,6 +32,7 @@
 //! ```
 
 use crate::group::PermutationGroup;
+use crate::search::CollectGroup;
 use crate::structs::{SparseCanonautManager, SparseGraph};
 use std::collections::BTreeMap;
 
@@ -190,6 +191,21 @@ pub struct EdgeColoredCanonical {
     pub labeling: Vec<u32>,
 }
 
+/// A canonical form with what the search finds out about the automorphism
+/// group on the way; see
+/// [`EdgeColoredCanonizer::canonize_with_automorphisms`].
+#[derive(Clone, Debug)]
+pub struct EdgeColoredAutomorphisms {
+    /// The canonical form and labeling.
+    pub canonical: EdgeColoredCanonical,
+    /// Generators of the automorphism group; each maps vertex `v` to `g[v]`.
+    pub generators: Vec<Vec<u32>>,
+    /// The smallest vertex of each vertex's orbit.
+    pub orbits: Vec<u32>,
+    /// Factors whose product is the exact group order.
+    pub group_order_factors: Vec<u32>,
+}
+
 /// The layered vertex-coloured graph of an edge-coloured graph.
 struct Layered {
     graph: SparseGraph,
@@ -302,10 +318,58 @@ impl EdgeColoredCanonizer {
 
     /// The canonical form of `graph` and its canonical labeling.
     pub fn canonize(&mut self, graph: &EdgeColoredGraph) -> EdgeColoredCanonical {
+        let layered = layered(graph);
+        self.manager(graph.directed)
+            .canonize_graph_with_colors(&layered.graph, &layered.colors);
+        self.canonical_of_last_search(graph)
+    }
+
+    /// The canonical form of `graph` with the generators, orbits and order
+    /// of its automorphism group, all from one search. Use this rather than
+    /// [`automorphism_group`](Self::automorphism_group) unless you need
+    /// membership tests or the elements: no stabilizer chain is built, whose
+    /// size is the order of `graph` times the sum of the basic orbit lengths.
+    ///
+    /// ```
+    /// use canonaut::edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph};
+    /// let mut path = EdgeColoredGraph::new(3);
+    /// path.add_edge(0, 1, 7);
+    /// path.add_edge(1, 2, 7);
+    /// let result = EdgeColoredCanonizer::new().canonize_with_automorphisms(&path);
+    /// assert_eq!(result.orbits, [0, 1, 0]);
+    /// assert_eq!(result.generators, [[2, 1, 0]]);
+    /// assert_eq!(result.group_order_factors.iter().product::<u32>(), 2);
+    /// ```
+    pub fn canonize_with_automorphisms(
+        &mut self,
+        graph: &EdgeColoredGraph,
+    ) -> EdgeColoredAutomorphisms {
         let n = graph.number_of_vertices;
         let layered = layered(graph);
+        let mut generators = Vec::new();
         let manager = self.manager(graph.directed);
-        manager.canonize_graph_with_colors(&layered.graph, &layered.colors);
+        manager.canonize_graph_with_generators(
+            &layered.graph,
+            Some(&layered.colors),
+            |generator| generators.push(generator[..n].to_vec()),
+        );
+        // An automorphism of the layered graph is determined by its action
+        // on layer 0, so the group orders agree. Every layer has its own
+        // colours, so the orbits of layer 0's vertices stay inside it.
+        let orbits = manager.orbits()[..n].to_vec();
+        let group_order_factors = manager.group_order_factors().to_vec();
+        EdgeColoredAutomorphisms {
+            canonical: self.canonical_of_last_search(graph),
+            generators,
+            orbits,
+            group_order_factors,
+        }
+    }
+
+    /// Reads the result of the search just run on `graph`'s layered graph.
+    fn canonical_of_last_search(&mut self, graph: &EdgeColoredGraph) -> EdgeColoredCanonical {
+        let n = graph.number_of_vertices;
+        let manager = self.manager(graph.directed);
         // Layer 0's cells come first, so its vertices fill positions 0..n.
         let labeling = manager.labeling()[..n].to_vec();
         debug_assert!(labeling.iter().all(|&vertex| (vertex as usize) < n));
@@ -337,12 +401,21 @@ impl EdgeColoredCanonizer {
     pub fn automorphism_group(&mut self, graph: &EdgeColoredGraph) -> PermutationGroup {
         let n = graph.number_of_vertices;
         let layered = layered(graph);
-        let mut generators = Vec::new();
-        self.manager(graph.directed).canonize_graph_with_generators(
+        let mut collect = CollectGroup::default();
+        self.manager(graph.directed).run_observed(
             &layered.graph,
             Some(&layered.colors),
-            |generator| generators.push(generator[..n].to_vec()),
+            &mut collect,
         );
-        PermutationGroup::from_generators(n, &generators)
+        for generator in &mut collect.generators {
+            generator.truncate(n);
+        }
+        // Fixing a vertex fixes its copies in all layers, so a base point in
+        // layer i stands for its vertex in layer 0, with the same orbit size.
+        for (point, _, _) in &mut collect.levels {
+            *point %= n as u32;
+        }
+        PermutationGroup::from_first_path(n, collect.generators, &collect.levels)
+            .unwrap_or_else(|generators| PermutationGroup::from_generators(n, &generators))
     }
 }

@@ -3,7 +3,7 @@
 //! just its size -- in particular a drop in words-per-vertex, which happens the
 //! moment a graph of more than 64 vertices is followed by a smaller one.
 
-use canonaut::structs::CanonautManager;
+use canonaut::structs::{CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph};
 
 #[test]
 fn shrinking_active_cells_preserves_the_automorphism_group() {
@@ -502,4 +502,22 @@ fn keys_separate_undirected_graphs_from_symmetric_digraphs_with_loops() {
         );
         assert!(manager.is_isomorphic(&directed, &directed.clone()));
     }
+}
+
+#[test]
+fn the_empty_graph_after_another_has_a_trivial_group() {
+    let triangle = [(0, 1), (1, 2), (2, 0)];
+    let mut sparse = SparseCanonautManager::new(3).with_canonization();
+    sparse.canonize_graph(&SparseGraph::from_edges(3, &triangle));
+    assert_eq!(sparse.group_order(), Some(6));
+    sparse.canonize_graph(&SparseGraph::from_edges(0, &[]));
+    assert_eq!(sparse.group_order(), Some(1));
+    let mut dense = CanonautManager::new(3).with_canonization();
+    dense.canonize_graph(&DenseGraph::from_sparse(
+        &SparseGraph::from_edges(3, &triangle),
+        false,
+    ));
+    assert_eq!(dense.group_order(), Some(6));
+    dense.canonize_graph(&DenseGraph::new(0));
+    assert_eq!(dense.group_order(), Some(1));
 }

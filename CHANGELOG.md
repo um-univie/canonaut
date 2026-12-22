@@ -12,6 +12,45 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   automorphism groups, edge colours, multigraphs, graph6/sparse6/digraph6
   and graph enumeration in Node.js and browsers, through WebAssembly. See
   `bindings/js/README.md`.
+- `graph6::parse_record_limited` and `parse_sparse6_limited` for untrusted
+  input: a short sparse6 record that names a huge order is an error instead of
+  a huge allocation. The command-line tool and the Python and npm packages use
+  them with `UNTRUSTED_ORDER_LIMIT`, 2^20 vertices; a graph without isolated
+  vertices is accepted at any size.
+- `EdgeColoredCanonizer::canonize_with_automorphisms`: canonical form,
+  generators, orbits and group order from one search.
+- `PermutationGroup::element_from_digits`, for groups larger than 2^128.
+
+### Changed
+
+- npm: `canonicalEdges` and `canonicalEdgeColors` list both orientations of an
+  undirected edge for graphs with edge colours or parallel edges too, as
+  documented. `canonicalKey` is unchanged.
+- Python: `edge_colors` given as a dict or sequence for a multigraph gives each
+  pair the tuple of its parallel edges' colors, as a named attribute does.
+  Such graphs get new `canonical_bytes`.
+- `rand` is no longer a dependency.
+
+### Fixed
+
+- The empty graph reported the group order of the graph before it when a
+  manager was reused, also in `canonaut aut`.
+- On 32-bit targets, a graph6, sparse6 or digraph6 order of 2^32 or more was
+  read modulo 2^32.
+- `generate_random_graph` gave different graphs on 32-bit and 64-bit targets.
+  The 64-bit graphs are unchanged.
+- Python: a `Graph`'s own colors followed the `nodes` argument instead of the
+  graph's vertices.
+- Python: parallel edges were dropped from a multigraph with `edge_colors`
+  given as a dict or sequence.
+- Python: a color overwritten by a later duplicate of the same edge still
+  changed the canonical form.
+- Python: indexing an `AutomorphismGroup` past 2^128, and `random()` on such
+  groups, raised `OverflowError`.
+- npm: vertex counts are checked, and a graph that does not fit in memory is an
+  error instead of a trap.
+- Canonizing highly symmetric edge-colored graphs in Python and npm no longer
+  builds a stabilizer chain, which took 25 s for a star with 400 leaves in the npm package.
 
 ## [1.3.0] - 2026-12-06
 

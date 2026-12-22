@@ -407,6 +407,8 @@ edge list, so `parse_sparse6` returns a `SparseGraph` and never builds an
 `n × n` matrix; loops are kept and parallel edges merged. digraph6 stores a
 full matrix of arcs, and `parse_digraph6` returns a directed `DenseGraph`.
 `write_sparse6` and `write_digraph6` give the same bytes as nauty's writers.
+A short sparse6 record can name a huge order; `parse_record_limited` rejects
+such records in untrusted input.
 `RecordReader` streams files that mix the three formats, choosing by each
 line's first byte, and yields `graph6::Record`s. `SparseGraph::from_dense` and
 `DenseGraph::from_sparse` convert between the two representations.

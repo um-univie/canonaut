@@ -6,10 +6,9 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 
 use canonaut::{
-    edge_colored::{EdgeColoredCanonizer, EdgeColoredGraph},
+    edge_colored::{EdgeColoredAutomorphisms, EdgeColoredCanonizer, EdgeColoredGraph},
     enumerate::{EnumerateOptions, GraphEnumerator},
     graph6::{self, Record},
-    group::PermutationGroup,
     structs::{BitSetOpsMSB0, CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph},
     utilities::words_needed,
 };
@@ -81,6 +80,52 @@ fn index(value: &JsValue, bound: usize, what: &str) -> Result<usize, JsError> {
         return Err(error(format!("{what} {number} is not below {bound}")));
     }
     Ok(number as usize)
+}
+
+/// A number of vertices. Vertices are `u32`s, so more cannot be numbered.
+fn order(value: &JsValue) -> Result<usize, JsError> {
+    index(value, u32::MAX as usize, "the number of vertices")
+}
+
+/// Adjacency matrices of one graph alive at a time when it is canonized
+/// densely: the input, the manager's working copy and the canonical graph.
+const DENSE_MATRICES: u64 = 3;
+
+/// Bytes per vertex that canonizing on the sparse backend allocates besides
+/// the edges, estimated from the memory growth of the wasm module on random
+/// graphs with 200,000 vertices (about 190). The edges are not counted, so a
+/// graph with tens of millions of them can still run out of memory.
+const SPARSE_BYTES_PER_VERTEX: u64 = 192;
+
+/// Fails if `bytes` cannot be allocated for a graph on `n` vertices. A failed
+/// allocation inside the crate would trap and leave the module unusable.
+fn check_memory(n: usize, bytes: Option<u64>) -> Result<(), JsError> {
+    let mut probe = Vec::<u8>::new();
+    let fits = bytes
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .is_some_and(|bytes| probe.try_reserve_exact(bytes).is_ok());
+    // Keeps the compiler from removing the unused allocation.
+    std::hint::black_box(&probe);
+    if fits {
+        Ok(())
+    } else {
+        Err(error(format!(
+            "a graph on {n} vertices does not fit in WebAssembly memory"
+        )))
+    }
+}
+
+fn check_dense_memory(n: usize) -> Result<(), JsError> {
+    let row = (words_needed(n) * size_of::<usize>()) as u64;
+    check_memory(n, (n as u64 * DENSE_MATRICES).checked_mul(row))
+}
+
+/// `layers` is the number of copies of the vertices that are searched.
+fn check_sparse_memory(n: usize, layers: u32) -> Result<(), JsError> {
+    check_memory(
+        n,
+        (n as u64 * SPARSE_BYTES_PER_VERTEX).checked_mul(u64::from(layers)),
+    )
 }
 
 /// Numbers from an array or a `Uint32Array`.
@@ -280,7 +325,7 @@ impl CanonResult {
     }
 
     /// Edges of the canonical graph, flat as `[u0, v0, u1, v1, ...]`. An
-    /// undirected edge appears in both orientations.
+    /// undirected edge appears in both orientations, a loop once.
     #[wasm_bindgen(getter, js_name = canonicalEdges)]
     pub fn canonical_edges(&self) -> Vec<u32> {
         self.canonical_edges.clone()
@@ -333,19 +378,34 @@ impl CanonResult {
             (None, "sparse") => 's',
             (None, _) => 'd',
         };
+        // With edge colours, the key holds each undirected edge once.
+        let once = self.canonical_edge_colors.is_some() && !self.directed;
+        let kept = |edge: &[u32]| !once || edge[0] <= edge[1];
+        let edges: Vec<u32> = self
+            .canonical_edges
+            .chunks_exact(2)
+            .filter(|edge| kept(edge))
+            .flatten()
+            .copied()
+            .collect();
+        let edge_colors: Option<Vec<u32>> = self.canonical_edge_colors.as_ref().map(|colors| {
+            self.canonical_edges
+                .chunks_exact(2)
+                .zip(colors)
+                .filter(|(edge, _)| kept(edge))
+                .map(|(_, &color)| color)
+                .collect()
+        });
         format!(
             "{kind}{}:{}:{}:{}:{}",
             if self.directed { 'a' } else { 'e' },
             self.n,
-            join(&self.canonical_edges),
+            join(&edges),
             self.canonical_colors
                 .as_deref()
                 .map(join)
                 .unwrap_or_default(),
-            self.canonical_edge_colors
-                .as_deref()
-                .map(join)
-                .unwrap_or_default()
+            edge_colors.as_deref().map(join).unwrap_or_default()
         )
     }
 }
@@ -385,6 +445,14 @@ fn canonize_graph(
         edge_colors,
         multigraph,
     } = options;
+    // Edge colours take one layer per bit of their number, at most the
+    // number of edges.
+    let layers = if multigraph || edge_colors.is_some() {
+        (usize::BITS - edges.len().leading_zeros()).max(1)
+    } else {
+        1
+    };
+    check_sparse_memory(n, layers)?;
     if multigraph {
         // Each pair once, coloured by how often it is listed.
         let mut pairs: Vec<(usize, usize)> = edges
@@ -427,26 +495,8 @@ fn canonize_graph(
             return Ok(canonize_sparse(&graph, directed, colors));
         }
     }
+    check_dense_memory(n)?;
     Ok(canonize_dense(n, edges, directed, colors))
-}
-
-/// The smallest vertex of each vertex's orbit under `group`.
-fn orbit_representatives(n: usize, group: &PermutationGroup) -> Vec<u32> {
-    let mut parent: Vec<u32> = (0..n as u32).collect();
-    fn find(parent: &mut [u32], mut v: u32) -> u32 {
-        while parent[v as usize] != v {
-            parent[v as usize] = parent[parent[v as usize] as usize];
-            v = parent[v as usize];
-        }
-        v
-    }
-    for generator in group.generators() {
-        for (v, &image) in generator.iter().enumerate() {
-            let (a, b) = (find(&mut parent, v as u32), find(&mut parent, image));
-            parent[a.max(b) as usize] = a.min(b);
-        }
-    }
-    (0..n as u32).map(|v| find(&mut parent, v)).collect()
 }
 
 /// A graph with coloured edges, by nauty's layering method.
@@ -467,26 +517,32 @@ fn canonize_edge_colored(
     if let Some(colors) = colors {
         graph.set_vertex_colors(colors);
     }
-    let mut canonizer = EdgeColoredCanonizer::new();
-    let canonical = canonizer.canonize(&graph);
-    let group = canonizer.automorphism_group(&graph);
-    let (canonical_edges, canonical_edge_colors): (Vec<_>, Vec<_>) = canonical
-        .form
-        .edges()
-        .map(|(u, v, color)| ([u as u32, v as u32], color))
-        .unzip();
+    let EdgeColoredAutomorphisms {
+        canonical,
+        generators,
+        orbits,
+        group_order_factors,
+    } = EdgeColoredCanonizer::new().canonize_with_automorphisms(&graph);
+    let mut colored_edges: Vec<([u32; 2], u32)> = Vec::new();
+    for (u, v, color) in canonical.form.edges() {
+        let (u, v) = (u as u32, v as u32);
+        colored_edges.push(([u, v], color));
+        // The form lists an undirected edge once.
+        if !directed && u != v {
+            colored_edges.push(([v, u], color));
+        }
+    }
+    colored_edges.sort_unstable();
+    let (canonical_edges, canonical_edge_colors): (Vec<_>, Vec<_>) =
+        colored_edges.into_iter().unzip();
     CanonResult {
-        orbits: orbit_representatives(n, &group),
+        orbits,
         canonical_colors: canonical.form.vertex_colors().map(<[u32]>::to_vec),
         canonical_edges: canonical_edges.concat(),
         canonical_edge_colors: Some(canonical_edge_colors),
         labeling: canonical.labeling,
-        generators: group.generators().concat(),
-        order_factors: group
-            .orbit_lengths()
-            .into_iter()
-            .map(|length| length as u64)
-            .collect(),
+        generators: generators.concat(),
+        order_factors: group_order_factors.into_iter().map(u64::from).collect(),
         n,
         directed,
         backend: "sparse",
@@ -590,11 +646,12 @@ fn canonize_dense(
 /// `0..n`.
 #[wasm_bindgen]
 pub fn canonize(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "CanonizeOptions")] options: Option<Object>,
 ) -> Result<CanonResult, JsError> {
     let options = JsValue::from(options);
+    let n = order(&n)?;
     let edges = read_edges(n, &edges)?;
     let options = canonize_options(n, &options)?;
     canonize_graph(n, &edges, options)
@@ -605,9 +662,9 @@ pub fn canonize(
 /// `canonicalKey`s instead.
 #[wasm_bindgen(js_name = areIsomorphic)]
 pub fn are_isomorphic(
-    n1: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n1: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges1: JsValue,
-    n2: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n2: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges2: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "CanonizeOptions")] options: Option<Object>,
 ) -> Result<bool, JsError> {
@@ -619,6 +676,7 @@ pub fn are_isomorphic(
             "areIsomorphic takes no colours; compare canonicalKey instead",
         ));
     }
+    let (n1, n2) = (order(&n1)?, order(&n2)?);
     let edges1 = read_edges(n1, &edges1)?;
     let edges2 = read_edges(n2, &edges2)?;
     if n1 != n2 {
@@ -632,7 +690,7 @@ pub fn are_isomorphic(
 /// Exact order of the automorphism group of a graph.
 #[wasm_bindgen(js_name = automorphismGroupOrder)]
 pub fn automorphism_group_order(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "CanonizeOptions")] options: Option<Object>,
 ) -> Result<BigInt, JsError> {
@@ -640,7 +698,9 @@ pub fn automorphism_group_order(
 }
 
 /// Graphs from graph6, sparse6 or digraph6 text, one record per line; blank
-/// lines are skipped.
+/// lines are skipped. A sparse6 record on more than 2^20 vertices is an error
+/// unless its edge list has at least that many bits, so that a short record
+/// cannot exhaust the memory.
 #[wasm_bindgen(js_name = parseGraphs, unchecked_return_type = "ParsedGraph[]")]
 pub fn parse_graphs(text: &str) -> Result<Array, JsError> {
     let out = Array::new();
@@ -649,7 +709,7 @@ pub fn parse_graphs(text: &str) -> Result<Array, JsError> {
         if line.is_empty() {
             continue;
         }
-        let record = graph6::parse_record(line.as_bytes())
+        let record = graph6::parse_record_limited(line.as_bytes(), graph6::UNTRUSTED_ORDER_LIMIT)
             .map_err(|e| error(format!("line {}: {e}", line_index + 1)))?;
         let (n, edges, directed, format) = match record {
             Record::Graph6(graph) => {
@@ -708,10 +768,12 @@ fn record_text(bytes: Vec<u8>) -> String {
 /// One graph6 record (no newline) for a simple undirected graph.
 #[wasm_bindgen(js_name = toGraph6)]
 pub fn to_graph6(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges: JsValue,
 ) -> Result<String, JsError> {
+    let n = order(&n)?;
     let edges = read_edges(n, &edges)?;
+    check_dense_memory(n)?;
     if edges.iter().any(|&(u, v)| u == v) {
         return Err(error("graph6 cannot encode loops; use toSparse6"));
     }
@@ -727,10 +789,12 @@ pub fn to_graph6(
 /// One sparse6 record (no newline) for an undirected graph, loops allowed.
 #[wasm_bindgen(js_name = toSparse6)]
 pub fn to_sparse6(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] edges: JsValue,
 ) -> Result<String, JsError> {
+    let n = order(&n)?;
     let edges = read_edges(n, &edges)?;
+    check_sparse_memory(n, 1)?;
     let mut out = Vec::new();
     graph6::write_sparse6(&SparseGraph::from_edges(n, &edges), &mut out).map_err(error)?;
     Ok(record_text(out))
@@ -739,10 +803,12 @@ pub fn to_sparse6(
 /// One digraph6 record (no newline); each edge is an arc from `u` to `v`.
 #[wasm_bindgen(js_name = toDigraph6)]
 pub fn to_digraph6(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_param_type = "Edges")] arcs: JsValue,
 ) -> Result<String, JsError> {
+    let n = order(&n)?;
     let arcs = read_edges(n, &arcs)?;
+    check_dense_memory(n)?;
     let mut graph = DenseGraph::new_directed(n);
     for &(u, v) in &arcs {
         graph.add_arc(u, v);
@@ -769,11 +835,11 @@ fn enumerator(n: usize, options: &JsValue) -> Result<GraphEnumerator, JsError> {
 /// bounds of `options`.
 #[wasm_bindgen(js_name = countGraphs)]
 pub fn count_graphs(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "EnumerateOptions")] options: Option<Object>,
 ) -> Result<BigInt, JsError> {
     let options = JsValue::from(options);
-    let stats = enumerator(n, &options)?.count().map_err(error)?;
+    let stats = enumerator(order(&n)?, &options)?.count().map_err(error)?;
     Ok(BigInt::from(stats.graphs))
 }
 
@@ -781,7 +847,7 @@ pub fn count_graphs(
 /// the bounds of `options`, at most `options.limit` of them.
 #[wasm_bindgen(js_name = enumerateGraphs, unchecked_return_type = "string[]")]
 pub fn enumerate_graphs(
-    n: usize,
+    #[wasm_bindgen(unchecked_param_type = "number")] n: JsValue,
     #[wasm_bindgen(unchecked_optional_param_type = "EnumerateOptions")] options: Option<Object>,
 ) -> Result<Array, JsError> {
     let options = JsValue::from(options);
@@ -791,7 +857,7 @@ pub fn enumerate_graphs(
         return Ok(out);
     }
     let mut failed = None;
-    enumerator(n, &options)?
+    enumerator(order(&n)?, &options)?
         .generate(|graph| {
             let mut record = Vec::new();
             if let Err(e) = graph.write_graph6(&mut record) {

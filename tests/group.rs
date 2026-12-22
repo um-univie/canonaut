@@ -335,3 +335,32 @@ fn exact_order_from_the_search_matches_the_stabilizer_chain() {
     assert_eq!(manager.group_order(), None);
     assert_eq!(manager.group_order_factors().len(), 39);
 }
+
+/// Digits reach the elements of groups larger than `u128`.
+#[test]
+fn elements_from_digits() {
+    let group = CanonautManager::new(6).automorphism_group(&generate_star_graph(6), None);
+    let lengths = group.orbit_lengths();
+    let mut index = 0;
+    let mut digits = vec![0; lengths.len()];
+    'all: loop {
+        assert_eq!(group.element_from_digits(&digits), group.element(index));
+        index += 1;
+        for (digit, &length) in digits.iter_mut().zip(&lengths) {
+            *digit += 1;
+            if *digit < length {
+                continue 'all;
+            }
+            *digit = 0;
+        }
+        break;
+    }
+    assert_eq!(Some(index), group.order());
+    assert_eq!(group.element_from_digits(&lengths), None);
+    assert_eq!(group.element_from_digits(&[]), None);
+
+    let large = CanonautManager::new(41).automorphism_group(&generate_star_graph(41), None);
+    assert_eq!(large.order(), None);
+    let last: Vec<usize> = large.orbit_lengths().iter().map(|l| l - 1).collect();
+    assert!(large.contains(&large.element_from_digits(&last).unwrap()));
+}
