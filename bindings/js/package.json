@@ -1,6 +1,6 @@
 {
   "name": "canonaut",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Graph isomorphism, canonical labeling and automorphism groups in WebAssembly: nauty in safe Rust, with graph6/sparse6/digraph6 and graph enumeration",
   "license": "Apache-2.0",
   "repository": {

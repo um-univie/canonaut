@@ -6,12 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23
+
 ### Added
 
 - An npm package, `canonaut`: canonical forms, isomorphism tests, exact
   automorphism groups, edge colours, multigraphs, graph6/sparse6/digraph6
   and graph enumeration in Node.js and browsers, through WebAssembly. See
-  `bindings/js/README.md`.
+  `bindings/js/README.md`. It was first published as npm version 1.3.0; the npm
+  entries below are relative to that.
 - `graph6::parse_record_limited` and `parse_sparse6_limited` for untrusted
   input: a short sparse6 record that names a huge order is an error instead of
   a huge allocation. The command-line tool and the Python and npm packages use
@@ -53,7 +56,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - npm: vertex counts are checked, and a graph that does not fit in memory is an
   error instead of a trap.
 - Canonizing highly symmetric edge-colored graphs in Python and npm no longer
-  builds a stabilizer chain, which took 25 s for a star with 400 leaves in the npm package.
+  builds a stabilizer chain, which took 25 s for a star with 400 leaves in the
+  npm package.
 
 ## [1.3.0] - 2026-12-06
 
