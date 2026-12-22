@@ -521,3 +521,25 @@ fn the_empty_graph_after_another_has_a_trivial_group() {
     dense.canonize_graph(&DenseGraph::new(0));
     assert_eq!(dense.group_order(), Some(1));
 }
+
+/// The search tree of isolated vertices is as deep as the graph order. A
+/// stack this small cannot hold that many levels of a recursive search.
+#[test]
+fn deep_searches_do_not_use_the_call_stack() {
+    const ORDER: usize = 400;
+    const STACK_BYTES: usize = 128 * 1024;
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(|| {
+            let expected: Vec<u32> = (2..=ORDER as u32).collect();
+            let mut dense = CanonautManager::new(ORDER).with_canonization();
+            dense.canonize_graph(&DenseGraph::new(ORDER));
+            assert_eq!(dense.group_order_factors(), expected);
+            let mut sparse = SparseCanonautManager::new(ORDER).with_canonization();
+            sparse.canonize_graph(&SparseGraph::from_edges(ORDER, &[]));
+            assert_eq!(sparse.group_order_factors(), expected);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

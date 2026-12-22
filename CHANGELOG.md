@@ -33,6 +33,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Deep searches no longer overflow the call stack. The search keeps its path in
+  a vector instead of recursing, so graphs with thousands of interchangeable
+  vertices no longer crash the process. Results and search trees are unchanged.
 - The empty graph reported the group order of the graph before it when a
   manager was reused, also in `canonaut aut`.
 - On 32-bit targets, a graph6, sparse6 or digraph6 order of 2^32 or more was
