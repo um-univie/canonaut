@@ -30,12 +30,6 @@ c-nauty-bench = []
 # `cargo install canonaut` installs only the `canonaut` command-line tool.
 dev-tools = []
 
-[dependencies]
-# Only the seeded SmallRng behind generators::generate_random_graph: no OS
-# entropy source (getrandom), so wasm32-unknown-unknown builds unchanged.
-rand = { version = "0.9.2", default-features = false, features = ["small_rng"] }
-
-
 [build-dependencies]
 cc = "1"
 

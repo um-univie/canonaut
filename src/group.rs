@@ -362,10 +362,34 @@ impl PermutationGroup {
         if index != 0 {
             return None;
         }
+        self.element_from_digits(&choice)
+    }
+
+    /// The element whose position, as in [`element`](Self::element), has
+    /// the mixed-radix digits `digits`: one per level of the chain, least
+    /// significant first, digit `k` below `orbit_lengths()[k]`. Returns
+    /// `None` if the number of digits or a digit is out of range. Unlike
+    /// `element` it reaches every element of a group whose order exceeds
+    /// `u128::MAX`, and independent uniform digits give a uniformly random
+    /// element. Costs O(degree × chain length).
+    ///
+    /// ```
+    /// use canonaut::group::PermutationGroup;
+    /// let group = PermutationGroup::from_generators(3, &[vec![1, 0, 2], vec![1, 2, 0]]);
+    /// assert_eq!(group.orbit_lengths(), [3, 2]);
+    /// assert_eq!(group.element_from_digits(&[2, 1]), group.element(2 + 3));
+    /// assert_eq!(group.element_from_digits(&[3, 0]), None);
+    /// ```
+    pub fn element_from_digits(&self, digits: &[usize]) -> Option<Vec<u32>> {
+        if digits.len() != self.levels.len()
+            || (self.levels.iter().zip(digits)).any(|(l, &j)| j >= l.representatives.len())
+        {
+            return None;
+        }
         let mut element: Vec<u32> = (0..self.degree as u32).collect();
         // partial[k] = rep_k applied after partial[k + 1], from the deepest
         // level up.
-        for (level, &j) in self.levels.iter().zip(&choice).rev() {
+        for (level, &j) in self.levels.iter().zip(digits).rev() {
             let rep = &level.representatives[j];
             for y in &mut element {
                 *y = rep[*y as usize];

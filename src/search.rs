@@ -160,6 +160,23 @@ pub(crate) trait AutomorphismObserver {
     /// vertices, so the generators are a strong generating set for that base.
     fn level(&mut self, _vertex: u32, _orbit_size: u32) {}
 }
+/// Collects the generators and the first-path levels, the input of
+/// [`PermutationGroup::from_first_path`](crate::group::PermutationGroup::from_first_path).
+#[derive(Default)]
+pub(crate) struct CollectGroup {
+    pub(crate) generators: Vec<Vec<u32>>,
+    /// Vertex, orbit size and number of generators found so far, per level.
+    pub(crate) levels: Vec<(u32, u32, usize)>,
+}
+impl AutomorphismObserver for CollectGroup {
+    fn automorphism(&mut self, permutation: &[u32]) {
+        self.generators.push(permutation.to_vec());
+    }
+    fn level(&mut self, vertex: u32, orbit_size: u32) {
+        self.levels
+            .push((vertex, orbit_size, self.generators.len()));
+    }
+}
 impl AutomorphismObserver for () {
     const ENABLED: bool = false;
     #[inline(always)]
@@ -229,6 +246,7 @@ pub fn canonicalize_observed<const USE_INVARIANTS: bool, O: AutomorphismObserver
 
     // Handle empty graph case
     if number_of_vertices == 0 {
+        options.algorithm_context.group_order_factors.clear();
         init_empty_stats(&mut *stats);
         initstatus = 0;
         if initstatus != 0 {

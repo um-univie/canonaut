@@ -171,3 +171,69 @@ fn many_colours_and_large_graphs() {
     }
     assert!(canonizer.is_isomorphic(&rainbow, &reversed));
 }
+
+/// One search gives the same form, orbits and order as the separate calls,
+/// and the stabilizer chain read off the search is the whole group.
+#[test]
+fn automorphisms_of_one_search_match_brute_force() {
+    let mut rng = Rng(0x5eed);
+    let mut canonizer = EdgeColoredCanonizer::new();
+    for trial in 0..400 {
+        let n = rng.below(6);
+        let mut graph = if trial % 2 == 0 {
+            EdgeColoredGraph::new(n)
+        } else {
+            EdgeColoredGraph::new_directed(n)
+        };
+        let colors = 1 + rng.below(5);
+        for u in 0..n {
+            for v in 0..n {
+                if rng.below(3) == 0 {
+                    graph.add_edge(u, v, rng.below(colors) as u32);
+                }
+            }
+        }
+        if trial % 3 == 0 {
+            graph.set_vertex_colors((0..n).map(|_| rng.below(2) as u32).collect());
+        }
+        let automorphisms: Vec<Vec<usize>> = permutations(n)
+            .into_iter()
+            .filter(|p| relabel(&graph, p) == graph)
+            .collect();
+        let result = canonizer.canonize_with_automorphisms(&graph);
+        let order: u32 = result.group_order_factors.iter().product();
+        assert_eq!(order as usize, automorphisms.len());
+        for v in 0..n {
+            let smallest = automorphisms.iter().map(|p| p[v]).min().unwrap();
+            assert_eq!(result.orbits[v] as usize, smallest);
+        }
+        for generator in &result.generators {
+            let generator: Vec<usize> = generator.iter().map(|&v| v as usize).collect();
+            assert!(automorphisms.contains(&generator));
+        }
+        let separate = canonizer.canonize(&graph);
+        assert_eq!(result.canonical.form, separate.form);
+        assert_eq!(result.canonical.labeling, separate.labeling);
+        let group = canonizer.automorphism_group(&graph);
+        assert_eq!(group.order(), Some(automorphisms.len() as u128));
+        for p in &automorphisms {
+            let p: Vec<u32> = p.iter().map(|&v| v as u32).collect();
+            assert!(group.contains(&p));
+        }
+    }
+}
+
+/// A star's stabilizer chain takes cubic memory; the search alone does not.
+#[test]
+fn a_large_edge_colored_star_is_fast() {
+    const LEAVES: usize = 500;
+    let mut star = EdgeColoredGraph::new(LEAVES + 1);
+    for leaf in 1..=LEAVES {
+        star.add_edge(0, leaf, 1);
+    }
+    let result = EdgeColoredCanonizer::new().canonize_with_automorphisms(&star);
+    let mut factors = result.group_order_factors;
+    factors.retain(|&factor| factor > 1);
+    factors.sort_unstable();
+    assert_eq!(factors, (2..=LEAVES as u32).collect::<Vec<_>>());
+}

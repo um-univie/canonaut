@@ -80,17 +80,18 @@ fn split_order(input: &[u8]) -> Result<(usize, &[u8]), Graph6Error> {
     let size_bytes = input
         .get(size_start..size_end)
         .ok_or(Graph6Error::UnexpectedEnd)?;
-    let mut vertex_count = 0usize;
+    // An order field holds up to 36 bits, more than a 32-bit `usize`.
+    let mut vertex_count = 0u64;
     for &byte in size_bytes {
         if !(63..=126).contains(&byte) {
             return Err(Graph6Error::InvalidByte(byte));
         }
-        vertex_count = (vertex_count << 6) | (byte - 63) as usize;
+        vertex_count = (vertex_count << 6) | u64::from(byte - 63);
     }
-    if vertex_count > (crate::consts::ALGORITHM_INFINITY - 2) as usize {
+    if vertex_count > crate::consts::ALGORITHM_INFINITY as u64 - 2 {
         return Err(Graph6Error::UnsupportedOrder);
     }
-    Ok((vertex_count, &input[size_end..]))
+    Ok((vertex_count as usize, &input[size_end..]))
 }
 
 /// Checks that `data` is exactly the `bits` bits of a record body, six to a
@@ -245,9 +246,9 @@ fn sparse6_width(vertex_count: usize) -> u32 {
 /// own); parallel edges are merged. An optional `>>sparse6<<` header is
 /// skipped. Incremental sparse6 (`;`) is not supported.
 ///
-/// The record does not bound the order: `:~~???~??` asks for 2^30 vertices
-/// and allocates two `n`-element vectors. Check the order of untrusted input
-/// first if that matters.
+/// The record does not bound the order: `:~~@?????` asks for 2^30 vertices
+/// and allocates two `n`-element vectors. Use [`parse_sparse6_limited`] for
+/// untrusted input.
 ///
 /// ```
 /// use canonaut::graph6::parse_sparse6;
@@ -256,6 +257,31 @@ fn sparse6_width(vertex_count: usize) -> u32 {
 /// assert_eq!(graph.neighbors(1), [0]);
 /// ```
 pub fn parse_sparse6(input: &[u8]) -> Result<SparseGraph, Graph6Error> {
+    parse_sparse6_limited(input, usize::MAX)
+}
+
+/// An order limit for [`parse_sparse6_limited`] and [`parse_record_limited`]
+/// that suits untrusted input: 2^20 vertices, about 12 MB per record on a
+/// 64-bit target.
+pub const UNTRUSTED_ORDER_LIMIT: usize = 1 << 20;
+
+/// Like [`parse_sparse6`], but returns [`Graph6Error::UnsupportedOrder`]
+/// before allocating if the order exceeds both `order_limit` and the number
+/// of bits in the record's edge list. Memory is then linear in
+/// `order_limit` plus the length of the record.
+///
+/// An edge takes more than one bit per endpoint, so a graph without isolated
+/// vertices always has fewer vertices than bits and is accepted at any size.
+///
+/// ```
+/// use canonaut::graph6::{Graph6Error, UNTRUSTED_ORDER_LIMIT, parse_sparse6_limited};
+/// let record = b":~~@?????"; // 2^30 vertices, no edges
+/// assert_eq!(
+///     parse_sparse6_limited(record, UNTRUSTED_ORDER_LIMIT),
+///     Err(Graph6Error::UnsupportedOrder)
+/// );
+/// ```
+pub fn parse_sparse6_limited(input: &[u8], order_limit: usize) -> Result<SparseGraph, Graph6Error> {
     let input = trim_record(input, b">>sparse6<<")?;
     let input = input
         .strip_prefix(b":")
@@ -265,7 +291,13 @@ pub fn parse_sparse6(input: &[u8]) -> Result<SparseGraph, Graph6Error> {
         return Err(Graph6Error::InvalidByte(byte));
     }
     let width = sparse6_width(vertex_count);
-    let total_bits = data.len() * 6;
+    let total_bits = data
+        .len()
+        .checked_mul(6)
+        .ok_or(Graph6Error::UnsupportedOrder)?;
+    if vertex_count > order_limit.max(total_bits) {
+        return Err(Graph6Error::UnsupportedOrder);
+    }
     let bit = |index: usize| ((data[index / 6] - 63) >> (5 - index % 6)) & 1;
     // As in nauty: each item is one bit b and a `width`-bit vertex x. b = 1
     // moves to the next vertex v; x > v jumps to x; otherwise {x, v} is an
@@ -535,6 +567,14 @@ impl Record {
 /// assert!(matches!(parse_record(b"&BO?").unwrap(), Record::Digraph6(_)));
 /// ```
 pub fn parse_record(input: &[u8]) -> Result<Record, Graph6Error> {
+    parse_record_limited(input, usize::MAX)
+}
+
+/// Like [`parse_record`], but parses sparse6 with
+/// [`parse_sparse6_limited`], so that a short record cannot ask for a huge
+/// allocation. graph6 and digraph6 records spell out the whole matrix and
+/// need no limit.
+pub fn parse_record_limited(input: &[u8], order_limit: usize) -> Result<Record, Graph6Error> {
     let mut body = input;
     for header in [&b">>graph6<<"[..], b">>sparse6<<", b">>digraph6<<"] {
         if let Some(rest) = input.strip_prefix(header) {
@@ -542,7 +582,7 @@ pub fn parse_record(input: &[u8]) -> Result<Record, Graph6Error> {
         }
     }
     match body.first() {
-        Some(b':') => parse_sparse6(body).map(Record::Sparse6),
+        Some(b':') => parse_sparse6_limited(body, order_limit).map(Record::Sparse6),
         Some(b'&') => parse_digraph6(body).map(Record::Digraph6),
         _ => parse_graph6(body).map(Record::Graph6),
     }
@@ -1176,5 +1216,57 @@ mod tests {
         let one_way = SparseGraph::from_arcs(3, &[(0, 2)]);
         let dense = DenseGraph::from_sparse(&one_way, false);
         assert!(dense.has_edge(0, 2) && dense.has_edge(2, 0));
+    }
+
+    #[test]
+    fn oversized_orders_are_rejected() {
+        // 2^32 vertices: must not wrap to 0 where usize has 32 bits.
+        assert_eq!(
+            parse_sparse6(b":~~C?????"),
+            Err(Graph6Error::UnsupportedOrder)
+        );
+        assert_eq!(
+            parse_graph6(b"~~C?????"),
+            Err(Graph6Error::UnsupportedOrder)
+        );
+        // 2^30 vertices in nine bytes.
+        let record = b":~~@?????";
+        assert_eq!(
+            parse_record_limited(record, UNTRUSTED_ORDER_LIMIT),
+            Err(Graph6Error::UnsupportedOrder)
+        );
+        // The limit is inclusive.
+        let empty = |n| {
+            let mut record = Vec::new();
+            write_sparse6(&SparseGraph::from_edges(n, &[]), &mut record).unwrap();
+            record
+        };
+        assert!(parse_sparse6_limited(&empty(100), 100).is_ok());
+        assert_eq!(
+            parse_sparse6_limited(&empty(101), 100),
+            Err(Graph6Error::UnsupportedOrder)
+        );
+    }
+
+    /// The limit never rejects a graph without isolated vertices.
+    #[test]
+    fn covered_vertices_are_accepted_at_any_limit() {
+        for n in 2..300 {
+            let matching: Vec<_> = (0..n / 2).map(|i| (2 * i, 2 * i + 1)).collect();
+            let far: Vec<_> = (0..n / 2).map(|i| (i, n - 1 - i)).collect();
+            let star: Vec<_> = (1..n).map(|v| (0, v)).collect();
+            for mut edges in [matching, far, star] {
+                edges.push((0, n - 1));
+                edges.push((n / 2, n - 1));
+                let graph = SparseGraph::from_edges(n, &edges);
+                let mut record = Vec::new();
+                write_sparse6(&graph, &mut record).unwrap();
+                assert_eq!(
+                    parse_sparse6_limited(&record, 0).as_ref(),
+                    Ok(&graph),
+                    "{n}"
+                );
+            }
+        }
     }
 }

@@ -42,9 +42,67 @@ impl Default for RngState {
     }
 }
 
+/// The xoshiro256++ generator (Blackman and Vigna, "Scrambled linear
+/// pseudorandom number generators", ACM TOMS 47, 2021), seeded with
+/// SplitMix64 as its authors recommend. All arithmetic is on `u64`, so a seed
+/// gives the same stream on every target.
+#[derive(Debug, Clone)]
+pub(crate) struct Xoshiro256PlusPlus {
+    state: [u64; 4],
+}
+
+impl Xoshiro256PlusPlus {
+    pub(crate) fn from_seed(mut seed: u64) -> Self {
+        // SplitMix64: Steele, Lea and Flood, OOPSLA 2014, with the
+        // constants of Vigna's reference implementation.
+        let state = std::array::from_fn(|_| {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        });
+        Self { state }
+    }
+
+    pub(crate) fn next_u64(&mut self) -> u64 {
+        let s = &mut self.state;
+        let result = s[0].wrapping_add(s[3]).rotate_left(23).wrapping_add(s[0]);
+        let t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3].rotate_left(45);
+        result
+    }
+
+    /// A uniform multiple of 2^-53 in `[0, 1)`.
+    pub(crate) fn next_f64(&mut self) -> f64 {
+        const SCALE: f64 = 1.0 / (1u64 << f64::MANTISSA_DIGITS) as f64;
+        (self.next_u64() >> (u64::BITS - f64::MANTISSA_DIGITS)) as f64 * SCALE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rand`'s `SmallRng` is this generator on 64-bit targets.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn xoshiro_matches_rand() {
+        use rand::{Rng, SeedableRng, rngs::SmallRng};
+        for seed in [0, 1, 42, u64::MAX] {
+            let mut ours = Xoshiro256PlusPlus::from_seed(seed);
+            let mut reference = SmallRng::seed_from_u64(seed);
+            for _ in 0..100 {
+                assert_eq!(ours.next_u64(), reference.random::<u64>());
+                assert_eq!(ours.next_f64(), reference.random::<f64>());
+            }
+        }
+    }
 
     #[test]
     fn test_rng_state_initialization() {

@@ -5,7 +5,10 @@
 mod enumerate;
 
 use canonaut::generators;
-use canonaut::graph6::{Record, parse_record, write_digraph6, write_graph6, write_sparse6};
+use canonaut::graph6::{
+    Record, UNTRUSTED_ORDER_LIMIT, parse_record_limited, write_digraph6, write_graph6,
+    write_sparse6,
+};
 use canonaut::structs::{CanonautManager, DenseGraph, SparseCanonautManager, SparseGraph};
 use canonaut::utilities::words_needed;
 use enumerate::number;
@@ -295,7 +298,7 @@ struct LineRef {
 impl LineRef {
     /// Parses the line; `names` are the input names by file index.
     fn parse(self, text: &[u8], names: &[String]) -> Result<Record, String> {
-        parse_record(&text[self.start..self.end]).map_err(|error| {
+        parse_record_limited(&text[self.start..self.end], UNTRUSTED_ORDER_LIMIT).map_err(|error| {
             format!(
                 "{}: graph6 line {}: {error}",
                 source_name(&names[self.file]),
@@ -520,7 +523,7 @@ impl<'a> Form<'a> {
             // A digraph whose arcs all go both ways is an undirected graph.
             let dense = match self {
                 Self::Dense(graph) => graph.clone(),
-                Self::Sparse(graph, _) => DenseGraph::from_sparse(graph, true),
+                Self::Sparse(graph, _) => dense_from_sparse(graph, true)?,
             };
             let n = dense.number_of_vertices();
             if (0..n).any(|u| (0..u).any(|v| dense.has_edge(u, v) != dense.has_edge(v, u))) {
@@ -546,10 +549,10 @@ impl<'a> Form<'a> {
             }
             (Self::Sparse(graph, _), Format::Sparse6) => write_sparse6(graph, output),
             (Self::Sparse(graph, directed), Format::Digraph6) => {
-                write_digraph6(&DenseGraph::from_sparse(graph, directed), output)
+                write_digraph6(&dense_from_sparse(graph, directed)?, output)
             }
             (Self::Sparse(graph, _), Format::Graph6) => {
-                write_graph6(&DenseGraph::from_sparse(graph, false), output)
+                write_graph6(&dense_from_sparse(graph, false)?, output)
             }
         };
         result.map_err(|error| {
@@ -560,6 +563,33 @@ impl<'a> Form<'a> {
             }
         })
     }
+}
+
+/// Adjacency matrices of one graph alive at a time in the dense backend: the
+/// input, the manager's working copy and canonical graph, and the output.
+const DENSE_MATRICES: usize = 4;
+
+/// The adjacency matrix of `graph`, or an error if the matrices the dense
+/// backend needs for it cannot be allocated. A sparse6 record can be short
+/// and still name an order whose matrix does not fit in memory.
+fn dense_from_sparse(graph: &SparseGraph, directed: bool) -> Result<DenseGraph, Error> {
+    let n = graph.number_of_vertices as usize;
+    let mut probe = Vec::<usize>::new();
+    let fits = words_needed(n)
+        .checked_mul(n)
+        .and_then(|words| words.checked_mul(DENSE_MATRICES))
+        .is_some_and(|words| probe.try_reserve_exact(words).is_ok());
+    // Keeps the compiler from removing the unused allocation.
+    std::hint::black_box(&probe);
+    drop(probe);
+    if !fits {
+        return Err(format!(
+            "an adjacency matrix for {n} vertices does not fit in memory; \
+             use --sparse or --output=sparse6"
+        )
+        .into());
+    }
+    Ok(DenseGraph::from_sparse(graph, directed))
 }
 
 /// Fills `sparse` with the graph in `dense`, reusing its buffers. Rows are
@@ -660,7 +690,7 @@ fn dense_of<'a>(
     match record {
         Record::Graph6(graph) | Record::Digraph6(graph) => Ok(graph),
         Record::Sparse6(graph) => {
-            *buffer = DenseGraph::from_sparse(graph, false);
+            *buffer = dense_from_sparse(graph, false)?;
             Ok(buffer)
         }
         _ => Err("unsupported record".into()),

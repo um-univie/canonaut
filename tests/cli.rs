@@ -361,3 +361,28 @@ fn jobs_do_not_change_the_output() {
         Some(2)
     );
 }
+
+#[test]
+fn short_records_with_huge_orders_are_errors() {
+    for args in [
+        &["canon"][..],
+        &["canon", "-s"],
+        &["aut"],
+        &["convert", "--output=sparse6"],
+    ] {
+        let output = canonaut(args, b"Bw\n:~~@?????\n");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("line 2"), "{message}");
+    }
+}
+
+#[test]
+fn the_empty_graph_after_another_has_order_one() {
+    for args in [&["aut"][..], &["aut", "-s"]] {
+        assert_eq!(
+            stdout(canonaut(args, b"C~\n?\n")),
+            "order=24 orbits=1 generators=3\norder=1 orbits=0 generators=0\n"
+        );
+    }
+}

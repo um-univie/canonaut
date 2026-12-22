@@ -306,7 +306,7 @@ impl SparseCanonautManager {
         self.run_observed(graph, colors, &mut ());
     }
 
-    fn run_observed<O: AutomorphismObserver>(
+    pub(crate) fn run_observed<O: AutomorphismObserver>(
         &mut self,
         graph: &SparseGraph,
         colors: Option<&[u32]>,

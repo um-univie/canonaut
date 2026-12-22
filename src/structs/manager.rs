@@ -9,7 +9,7 @@ use crate::group::PermutationGroup;
 use crate::io::OutputStream;
 use crate::refine::DISPATCH_GRAPH;
 use crate::refine::GraphContext;
-use crate::search::{AutomorphismObserver, canonicalize_observed};
+use crate::search::{AutomorphismObserver, CollectGroup, canonicalize_observed};
 use crate::structs::{
     graph::{DenseGraph, ValidatedGraph},
     schreier_arena::SchreierSims,
@@ -919,23 +919,7 @@ impl CanonautManager {
         colors: Option<&[u32]>,
         digraph: bool,
     ) -> PermutationGroup {
-        struct Collect {
-            generators: Vec<Vec<u32>>,
-            levels: Vec<(u32, u32, usize)>,
-        }
-        impl AutomorphismObserver for Collect {
-            fn automorphism(&mut self, permutation: &[u32]) {
-                self.generators.push(permutation.to_vec());
-            }
-            fn level(&mut self, vertex: u32, orbit_size: u32) {
-                self.levels
-                    .push((vertex, orbit_size, self.generators.len()));
-            }
-        }
-        let mut collect = Collect {
-            generators: Vec::new(),
-            levels: Vec::new(),
-        };
+        let mut collect = CollectGroup::default();
         self.run_observed(graph, colors, digraph, &mut collect);
         let n = graph.number_of_vertices;
         if collect.generators.is_empty() {
@@ -1140,20 +1124,6 @@ mod first_path_group_tests {
     use std::collections::BTreeSet;
     use std::ops::ControlFlow;
 
-    struct Collect {
-        generators: Vec<Vec<u32>>,
-        levels: Vec<(u32, u32, usize)>,
-    }
-    impl AutomorphismObserver for Collect {
-        fn automorphism(&mut self, permutation: &[u32]) {
-            self.generators.push(permutation.to_vec());
-        }
-        fn level(&mut self, vertex: u32, orbit_size: u32) {
-            self.levels
-                .push((vertex, orbit_size, self.generators.len()));
-        }
-    }
-
     /// The first-path chain is accepted for every graph through order 7,
     /// plain and coloured, and lists the same elements as Schreier–Sims.
     #[test]
@@ -1178,10 +1148,7 @@ mod first_path_group_tests {
                             _ => ((v * 5 + index) % 3) as u32,
                         })
                         .collect();
-                    let mut collect = Collect {
-                        generators: Vec::new(),
-                        levels: Vec::new(),
-                    };
+                    let mut collect = CollectGroup::default();
                     let validated = ValidatedGraph::with_order(graph, n);
                     manager.run_observed(
                         &validated,
@@ -1221,10 +1188,7 @@ mod first_path_group_tests {
                 .find(|&n| n * words_needed(n) == graph.len())
                 .unwrap();
             let mut manager = CanonautManager::new(n);
-            let mut collect = Collect {
-                generators: Vec::new(),
-                levels: Vec::new(),
-            };
+            let mut collect = CollectGroup::default();
             manager.run_observed(
                 &ValidatedGraph::with_order(&graph, n),
                 None,

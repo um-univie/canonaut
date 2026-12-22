@@ -9,6 +9,7 @@
 //! so the same buffer can be handed unchanged to the C reference
 //! implementation in the comparison benchmarks.
 
+use crate::rng::Xoshiro256PlusPlus;
 use crate::structs::graph::add_one_edge;
 use crate::utilities::words_needed;
 
@@ -66,14 +67,12 @@ pub fn generate_path_graph(number_of_vertices: usize) -> Vec<usize> {
 /// probability `density`. The same `seed` gives the same graph on every
 /// target.
 pub fn generate_random_graph(number_of_vertices: usize, density: f64, seed: u64) -> Vec<usize> {
-    use rand::{SeedableRng, rngs::SmallRng};
     let mut graph = generate_empty_graph(number_of_vertices);
     let words = words_needed(number_of_vertices) as u32;
-    let mut random_generator = SmallRng::seed_from_u64(seed);
+    let mut random_generator = Xoshiro256PlusPlus::from_seed(seed);
     for row in 0..number_of_vertices {
         for column in (row + 1)..number_of_vertices {
-            use rand::Rng;
-            if random_generator.random::<f64>() < density {
+            if random_generator.next_f64() < density {
                 add_one_edge(&mut graph, row, column, words);
             }
         }
