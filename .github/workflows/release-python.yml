@@ -17,6 +17,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and, from master, publish (empty to only build this branch)
+        default: ""
+
+env:
+  # `maturin sdist` hangs in the prebuilt binary of 1.17.0.
+  MATURIN_VERSION: v1.16.0
 
 permissions:
   contents: read
@@ -43,6 +51,8 @@ jobs:
             target: x64
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       # Only the build interpreter; abi3-py39 still targets CPython 3.9+.
       - uses: actions/setup-python@v5
         with:
@@ -50,6 +60,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ matrix.platform.target }}
           args: --release --out dist --manifest-path bindings/python/Cargo.toml
           manylinux: auto
@@ -63,9 +74,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           command: sdist
           args: --out dist --manifest-path bindings/python/Cargo.toml
       - uses: actions/upload-artifact@v4
@@ -84,6 +98,8 @@ jobs:
         artifact: [wheels-ubuntu-latest-x86_64, wheels-sdist]
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -102,7 +118,7 @@ jobs:
     name: publish to PyPI
     needs: [wheels, sdist, smoke-test]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (inputs.tag != '' && github.ref == 'refs/heads/master')
     environment: pypi
     permissions:
       id-token: write # required for Trusted Publishing
